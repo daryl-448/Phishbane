@@ -283,7 +283,7 @@ Thomas Dalton, Hemanth Gowda, Girish Rao, Sachin Pargi, Alireza Hadj Khodabakhsh
 - The full benchmark has 118,738 rows, of which 90,262 are benign and 28,476 phish.
 - There are 975 low-base-rate benchmarks: 586 at 0.05%, 296 at 0.1%, 59 at 0.5%, 29 at 1%, and 5 at 5%.
 
-The dataset is CC BY 4.0, for anti-phishing research only. The code is MIT. `[S]` Our `scripts/fetch.py` does not pin a dataset revision, and the card was modified again in October 2026. `[S]` If the data changes under us, our numbers may stop being comparable to Table 4. `[I]`
+The dataset is CC BY 4.0, for anti-phishing research only. The code is MIT. `[S]` The card was modified again in October 2026. `[S]` `scripts/fetch.py` pins revision `eca603e`, so our numbers stay reproducible. It is not confirmed that Table 4 used the same revision. `[I]`
 
 **Metrics.** The paper reports average precision (AP) and precision at recall 0.90 (P@R=0.90). Each is the mean over all benchmarks at a base rate, with a 95% bootstrap interval. `[S]`
 
