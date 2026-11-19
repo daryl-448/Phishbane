@@ -14,7 +14,7 @@ This plan orders the work toward the research question in [DESIGN.md](DESIGN.md)
 | Unit | What it builds | Depends on | Runs in parallel with |
 | --- | --- | --- | --- |
 | U0 | Stage-1 static baseline and evaluation (done) | none | none |
-| U1 | Brand recognizer prototype: alias matching, a small text model, SmolVLM-256M, and LFM2-VL-450M | U0 | U3, U4 |
+| U1 | Brand recognizer prototype (done) | U0 | U3, U4 |
 | U2 | Brand-domain check on PhreshPhish, as a `Scores` file for the stage 1 plus stage 2 cascade | U1 | U3, U4 |
 | U3 | SpecularNet DOM graph as an offline comparison | U0 | U1, U2, U4 |
 | U4 | Live capture: an instrumentation script, a crawler, and a daily feed | none | U1, U2, U3 |
@@ -23,17 +23,28 @@ This plan orders the work toward the research question in [DESIGN.md](DESIGN.md)
 
 U4 should start early. Phishing pages go offline within hours, so the live dataset grows only as fast as we collect. A test set that is weeks newer than the training set needs weeks of collection.
 
-## U1. Brand recognizer prototype
+## U1. Brand recognizer prototype (done, 2026-11-20)
 
-- [ ] 300 benchmark pages: 150 phish of the top 30 brands, 75 benign pages on those brands' own domains, and 75 random benign pages.
-- [ ] Offline screenshots, with the share of blank screenshots per class.
-- [ ] Per candidate: brand accuracy, the false-alarm rate on brand-owned pages, latency on CPU and GPU, a browser build (ONNX or transformers.js), and the license.
-- **Verified when** one candidate is picked, with binomial intervals. The pick is a judgment on 300 pages, not a final number.
+The prototype lives in `prototypes/brand-id/` and is not committed. `run_all.sh` reproduces it. It scored 300 benchmark pages: 150 phish from 30 brands, 75 benign pages on those brands' own domains, and 75 random benign pages.
+
+| Candidate | Phish brand correct | Benign flagged | CPU median | Browser build | License |
+| --- | --- | --- | --- | --- | --- |
+| Strict alias match on title, text, form domains | 45% | 5% (8/150) | 6 ms | plain JS | ours |
+| LFM2-350M on title and text | 41% | 1% (1/150) | 983 ms | ONNX, transformers.js | LFM Open License v1.0 |
+| SmolVLM-256M on screenshot | 31% | 3% (4/150) | 15 s | ONNX | Apache-2.0 |
+| LFM2-VL-450M on screenshot and title | 37% | 1% (2/150) | 12.5 s | ONNX | LFM Open License v1.0 |
+| Alias match and LFM2-350M agree | 39% | 0% (0/150) | alias plus LFM2 on alias hits | | |
+
+- **Decision.** Stage 2 uses strict alias matching. LFM2-350M confirms each alias hit, and the flag needs both to agree. SmolLM2-360M (Apache-2.0) is the fallback if the LFM license blocks a release: it scores 34% with 0/150 benign flagged.
+- **The snapshot sets the ceiling.** All 11 configurations together name the right brand on 73 of 150 phish. 31 phish have under 20 characters of title and text.
+- **Screenshot VLMs are not settled.** Offline rendering strips CDN CSS and images from benign pages, but most phish kits inline their CSS. Retest the VLMs on live screenshots from U4.
+- **Many PhreshPhish phish are not credential pages.** Requiring a password input cuts every candidate to about 11% TPR. The contact sheet shows fake "Ledger Start" and "BlockFi login" guide pages and pages that link onward. So the brand check must not require a password field on PhreshPhish.
+- **Intervals are wide.** 0/150 benign flagged bounds the FPR only below 2.5%. U2 measures it on all 90,262 benign benchmark pages.
 
 ## U2. Brand-domain check on PhreshPhish
 
 - [ ] A brand table built from Wikidata: names, aliases, and legitimate registered domains. Build it with a script that can be rerun.
-- [ ] A credential gate from `StaticView` counts.
+- [ ] Alias matching plus LFM2-350M agreement, from U1. No password-field gate, because U1 showed it removes most PhreshPhish phish.
 - [ ] A cascade that writes `runs/cascade/scores-{val,test}.parquet`. `scripts/evaluate.py` then compares it with stage 1 unchanged.
 - [ ] An error breakdown: missing domain variants (KnowPhish's main false-positive cause) and missed brands (its main false-negative cause).
 - **Verified when** the cascade is evaluated against `url_html` at the 0.05% and 0.1% base rates, by phish caught at the same test FPR, overall and on the `unseen-brand` slice. This is the static part of the research question.
