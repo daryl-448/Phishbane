@@ -19,7 +19,7 @@ Papers that report results on a 50% phish base rate cannot be compared directly 
 - PhishLLM. The paper's title is "Less Defined Knowledge and More True Alarms: Reference-based Phishing Detection without a Pre-defined Reference List", USENIX Security 2024. PhishLLM is the system name, not the title. `[S]` The official repository is now called PhishVLM and uses a different model from the paper. `[S]`
 - PhishAgent. The venue is AAAI 2025, as an oral paper, and an arXiv version also exists. `[S]`
 - SpecularNet. This is an arXiv preprint posted 2 March 2026. I found no peer-reviewed venue. `[S]`
-- PhishTrace. The paper is "PhishTrace: Characterizing Phishing Websites from Dynamic Features" by Ridwan Arefin Islam (McGill University) and Mohammad Mannan (Concordia University). APWG lists it as an accepted eCrime 2026 paper, scheduled for 3 November 2026. This matches the brief. `[S]` Only the abstract is public. I found no PDF, preprint, or code. `[S]` A different project with the same name exists. That project is the GitHub repository `shangshang0/phishtrace`, which describes an ICCS 2026 paper about interaction trace graphs from a Playwright crawler. That project is not the eCrime paper. `[S]`
+- PhishTrace. The paper is "PhishTrace: Characterizing Phishing Websites from Dynamic Features" by Ridwan Arefin Islam (McGill University) and Mohammad Mannan (Concordia University). APWG lists it as an accepted eCrime 2026 paper, scheduled for 3 November 2026. This matches the brief. `[S]` The full PDF is on Mohammad Mannan's publications page. It names no code release. `[S]` A different project with the same name exists. That project is the GitHub repository `shangshang0/phishtrace`, which describes an ICCS 2026 paper about interaction trace graphs from a Playwright crawler. That project is not the eCrime paper. `[S]`
 - PhreshPhish. The paper is arXiv 2507.10854. The version I read is v2, dated 11 February 2026. `[S]`
 
 ## KnowPhish (USENIX Security 2024)
@@ -227,89 +227,39 @@ Yes in principle. Nothing leaves the machine. `[S]` Two things need work. `[I]`
 
 ## PhishTrace (APWG eCrime 2026)
 
-Ridwan Arefin Islam, Mohammad Mannan. "PhishTrace: Characterizing Phishing Websites from Dynamic Features." Accepted at the APWG Symposium on Electronic Crime Research (eCrime) 2026, Lisbon. [Accepted papers page](https://apwg.org/ecrime-2026-lisboa-accepted-peer-reviewed-submissions). `[S]`
+Ridwan Arefin Islam, Mohammad Mannan. "PhishTrace: Characterizing Phishing Websites from Dynamic Features." APWG eCrime 2026. [PDF on the author's page](https://users.encs.concordia.ca/home/m/mmannan/publications/PhishTrace-eCrime2026.pdf), 8 pages. Everything below comes from that PDF unless labelled `[I]`.
 
-**Access.** I could read only the abstract on the APWG page. That page says to contact `ecrime2026@apwg.org` for preprints, and camera-ready papers are due 30 November 2026. ResearchGate lists the paper but returned HTTP 403. I found no arXiv preprint and no code. Every claim below comes from the abstract alone. `[S]`
+**What goes in and what comes out.** `[S]`
 
-**What goes in and what comes out.**
+- The input is a URL. A NodeJS and Puppeteer driver loads it in a fresh headful Chrome 138 instance.
+- Pre-load modules wrap 24 native browser APIs before page scripts run: device sensors, `eval` and `new Function`, `setTimeout`, cookies and storage. Each wrapper increments a counter and then calls the original function. The authors chose function wrapping over the Chrome DevTools Protocol because CDP cannot hook every API.
+- Post-load modules inspect the DOM and attach listeners. They cover invisible content and DOM manipulation, insecure storage and WebAPI leaks, data exfiltration (autofill, storage reads, extension messaging, service workers), device fingerprinting (canvas, user agent), pointer, scroll, and keystroke tracking, and cryptojacking.
+- A post-termination module reads the HAR file for network features. HAR files average 15.72 MB per site.
+- 104 dynamic features plus 24 static features (URL tokens and WHOIS domain age) form a 128-value vector. XGBoost classifies it, with a 0.95 confidence threshold.
 
-- The input is a URL loaded in an instrumented, headful browser. The system simulates human interaction and records native JavaScript API calls. `[S]`
-- The abstract does not name the model type, the feature set, or the output beyond a phishing classification. `[S]`
-- The paper motivates the approach with three evasion tactics. Runtime payload decryption uses `eval`. Interaction-gated decloaking waits for mouse movement. Timebombing uses `setTimeout` delays. `[S]`
-- It also reports that forced-execution tools trigger dormant anti-fraud code on legitimate sites and cause false positives. `[S]`
+**Runtime cost.** `[S]`
 
-**Model size and runtime.**
+- The observation window is 15 minutes. `libfaketime` speeds up the browser clock 5x to 40x, so one URL takes 46.25 s of wall-clock time.
+- The driver scrolls the page every minute and types into the first text box. A Cloudflare Privacy Pass extension passes most CAPTCHAs, and the authors solved under 300 by hand.
+- The experiments ran on 50 lab machines.
 
-- The abstract gives no model size. `[S]`
-- A 15-minute behavioural simulation is compressed into 46.25 s of wall-clock time, using `libfaketime` for system-level time acceleration. `[S]`
+**Data and results.** `[S]`
 
-**Can it run on-device?**
+- Benign URLs come from the Majestic Million list (15 May 2025). The largest set, dataset 7, samples them at random across ranks. Phish URLs come from the APWG eCrime eXchange feed. Training used 1 April to 30 May 2025. Test sets are 1, 8, and 20 weeks later.
+- Dataset 7 holds 200k benign and 20k phish, split 80:10:10.
+- On dataset 7, PhishTrace scores TPR 98.45% at FPR 0.008% one week after training, and TPR 95.45% at FPR 0.014% after 20 weeks (Table X).
+- The authors reimplemented PhishLLM on the same data. It reached FPR 0.006% to 0.030% at TPR 77.6% to 74.5%. KnowPhish reached FPR 2.8% to 4.6%.
+- A shorter window costs a lot (Table VI, train and test both shortened). At 1 minute, TPR is 82.56% at FPR 6.40%. At 8 minutes, FPR is 1.98%. At 12 minutes, FPR is 0.011%.
+- Stated limits: a page without JavaScript produces no dynamic features. A server that withholds the payload by its own clock defeats the time acceleration. The keystroke probe assumes the first text box is the user-id field.
 
-Not as described. `[I]`
+**Can it run on-device?** `[I]`
 
-- An extension cannot speed up the system clock. `[I]`
-- An extension should not simulate clicks or mouse movement on the user's live page. `[I]`
-- An extension cannot fully instrument native APIs the way a modified browser can. `[I]`
-- What carries over is the target signal. An extension can watch the real page on the user's real timeline. It can wrap a subset of native APIs from a main-world content script and record DOM mutations. That is what DESIGN.md calls live monitoring. `[I]`
-- The anti-fraud false-positive finding argues against forcing execution and for passive observation. `[I]`
+- The instrumentation carries over. A main-world content script injected at `document_start` can wrap the same APIs, and `MutationObserver` can watch the DOM. The HAR module maps to `webRequest` metadata.
+- The crawler workarounds do not carry over, and an extension does not need them. The user is the human, so interaction-gated cloaking reveals itself to the extension. Timebombs fire while the user is on the page, which is when they matter.
+- The 15-minute window is the problem. A user decides within seconds. Table VI says the dynamic signal alone has 6.4% FPR at 1 minute. So the extension must score on events, such as a password field appearing or a form being submitted, not wait for a fixed window.
+- Benign pages in PhishTrace are Majestic URLs, mostly homepages. PhreshPhish benign pages are deep pages. Their FPR numbers are not comparable to ours.
 
-**What is released.** Nothing I could find. `[S]`
-
-**Reported results.** These come from the abstract only. `[S]`
-
-- The evaluation covered over 369,000 URLs.
-- Accuracy was 99.74% and the false positive rate was 0.008%.
-- F1 was still 0.976 twenty weeks after training.
-- A 20-week longitudinal study covered 18 detectors. It found that static URL, HTML, JS, and visual-layout models degrade badly over time on JavaScript-heavy phishing.
-- Removing the dynamic features dropped F1 to 0.326.
-
-The abstract does not give the benign source or the base rate. I cannot judge the 0.008% FPR against PhreshPhish base rates without the paper. `[I]`
-
-## PhreshPhish baselines and metrics
-
-Thomas Dalton, Hemanth Gowda, Girish Rao, Sachin Pargi, Alireza Hadj Khodabakhshi, Joseph Rombs, Stephan Jou, Manish Marwah (OpenText). "PhreshPhish: A Real-World, High-Quality, Large-Scale Phishing Website Dataset and Benchmark." [arXiv 2507.10854](https://arxiv.org/abs/2507.10854), v2. `[S]`
-
-**Data.**
-
-- Collection ran for 17 months, from July 2024 to December 2025. Phish came from PhishTank, the APWG eCrime eXchange, and Netcraft. Benign pages came from anonymized Webroot browsing telemetry and Google results for heavily targeted brands. `[S]`
-- Pages were rendered with Selenium in full Chrome instances, within minutes of a report. `[S]` So the HTML is probably the DOM after scripts ran, not the server's source. The paper does not state how long the crawler waited before capturing. `[I]`
-- The benchmark adds about 1,000 benign pages from the 173 most-targeted brands' own sites. `[S]` Those pages stress the brand-domain check, because they show the brand on a legitimate domain. `[I]`
-- The authors list screenshots and network traffic as future additions. `[S]`
-
-**Sizes.** These come from the Hugging Face card, dataset v1.0.1 of 7 February 2026. `[S]`
-
-- Train has 498,255 rows, of which 276,729 are benign and 221,526 phish.
-- Test has 168,060 rows, of which 91,260 are benign and 76,800 phish.
-- The full benchmark has 118,738 rows, of which 90,262 are benign and 28,476 phish.
-- There are 975 low-base-rate benchmarks: 586 at 0.05%, 296 at 0.1%, 59 at 0.5%, 29 at 1%, and 5 at 5%.
-
-The dataset is CC BY 4.0, for anti-phishing research only. The code is MIT. `[S]` The card was modified again in October 2026. `[S]` `scripts/fetch.py` pins revision `eca603e`, so our numbers stay reproducible. It is not confirmed that Table 4 used the same revision. `[I]`
-
-**Metrics.** The paper reports average precision (AP) and precision at recall 0.90 (P@R=0.90). Each is the mean over all benchmarks at a base rate, with a 95% bootstrap interval. `[S]`
-
-**Baselines.** All four take the URL and HTML only. `[S]`
-
-- Linear. A scikit-learn `LinearSVC` on character n-grams plus a few tens of hand-crafted URL and DOM features. `[S]`
-- FFN. One hidden layer of 32 units on 1.6 million binary features: character 2- to 4-grams and XPath tag n-grams. Feature extraction and training took about 45 hours. `[S]`
-- GTE. A fully fine-tuned `gte-large` encoder on the URL and HTML, with a linear head. Two epochs took about 27 hours on 4 V100 GPUs. `[S]`
-- LLM. Zero-shot `gemini-2.5-pro` on the URL and simplified HTML. Gemini refused 52 samples, which were excluded. `[S]`
-
-The paper reports no inference latency for any baseline. `[S]`
-
-**Table 4 of the paper.** Mean AP and mean P@R=0.90 at each base rate, in percent of phish. `[S]`
-
-| Model | Metric | 0.05 | 0.1 | 0.5 | 1 | 5 | 24 (full) |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Linear | AP | 0.2230 | 0.3191 | 0.5825 | 0.6841 | 0.8610 | 0.9551 |
-| Linear | P@R=0.90 | 0.0149 | 0.0298 | 0.1223 | 0.2191 | 0.5950 | 0.8957 |
-| FFN | AP | 0.2511 | 0.3368 | 0.5798 | 0.6813 | 0.8640 | 0.9607 |
-| FFN | P@R=0.90 | 0.0163 | 0.0316 | 0.1319 | 0.2339 | 0.6137 | 0.9045 |
-| GTE | AP | 0.6050 | 0.6879 | 0.8354 | 0.8762 | 0.9382 | 0.9779 |
-| GTE | P@R=0.90 | 0.0891 | 0.1563 | 0.3736 | 0.5426 | 0.8576 | 0.9746 |
-| LLM | AP | 0.1003 | 0.1780 | 0.4839 | 0.6252 | 0.8383 | 0.9216 |
-| LLM | P@R=0.90 | 0.0390 | 0.0722 | 0.2606 | 0.4147 | 0.7861 | 0.9352 |
-
-The Linear row is the closest match to our stage 1. At a 0.1% base rate and 90% recall, it is right on about 3 of every 100 pages it flags. `[S]` A stage 2 that only re-scores pages that stage 1 flagged has to remove most of those false alarms to matter. `[I]` None of the five papers above reports AP or P@R at these base rates. `[S]` To compare against this table, we have to run each method on the PhreshPhish benchmarks ourselves. `[I]`
+**What is released.** The PDF names no code, data, or model release. `[S]`
 
 ## Mapping to our pipeline
 
@@ -355,7 +305,6 @@ Live monitoring after PhishTrace is the stage most specific to the event-driven 
 
 ## Papers I could not fully access
 
-- PhishTrace. Only the abstract on the APWG page was available. There is no PDF, preprint, or code. Every PhishTrace detail beyond the abstract is unknown.
 - PhishAgent. The full paper was available. I found no code or model release.
 - KnowPhish. The full paper and supplementary PDF were available. The code and BKB are not released.
 
