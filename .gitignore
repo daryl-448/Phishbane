@@ -2,4 +2,8 @@ data/
 .venv/
 __pycache__/
 *.pyc
-runs/
+runs/*
+!runs/report.md
+!runs/*/
+runs/*/*
+!runs/*/report.json
