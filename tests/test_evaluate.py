@@ -1,0 +1,95 @@
+import datetime
+import json
+
+import polars as pl
+import pytest
+
+import evaluate
+
+DATE = datetime.date(2025, 9, 1)
+
+
+def features(rows):
+    """rows: (sha256, y, target)."""
+    return pl.DataFrame(rows, schema={"sha256": pl.String, "y": pl.Int8, "target": pl.String}, orient="row").with_columns(
+        date=pl.lit(DATE)
+    )
+
+
+def scores(pairs):
+    return pl.DataFrame(pairs, schema={"sha256": pl.String, "score": pl.Float64}, orient="row")
+
+
+@pytest.fixture
+def world(tmp_path):
+    """Val benign scores 0..999, so val FPR 1e-2 gives threshold 989 and 1e-3 gives 998.
+
+    Test benign: 98 at score 0, one at 990, one at 999. Test phish p0-p3 (seen brand) at 1000, p4-p7 (unseen brand)
+    at 995, p8 (other) at 1000, p9 (other) at 500.
+    """
+    feats, bench, run = tmp_path / "features", tmp_path / "benchmark", tmp_path / "run"
+    for d in (feats, bench / "benchmark-005", run):
+        d.mkdir(parents=True)
+
+    val = [(f"v{i}", 0, None) for i in range(1000)] + [("vp", 1, "seenbrand")]
+    features(val).write_parquet(feats / "train-000.parquet")
+    phish_targets = ["seenbrand"] * 4 + ["newbrand"] * 4 + ["other"] * 2
+    test = [(f"b{i}", 0, None) for i in range(100)] + [(f"p{i}", 1, t) for i, t in enumerate(phish_targets)]
+    features(test).write_parquet(feats / "test-000.parquet")
+
+    scores([(f"v{i}", float(i)) for i in range(1000)] + [("vp", 2000.0)]).write_parquet(run / "scores-val.parquet")
+    benign = [(f"b{i}", 0.0) for i in range(98)] + [("b98", 990.0), ("b99", 999.0)]
+    phish = [(f"p{i}", s) for i, s in enumerate([1000.0] * 4 + [995.0] * 4 + [1000.0, 500.0])]
+    scores(benign + phish).write_parquet(run / "scores-test.parquet")
+
+    (bench / "benign.txt").write_text("\n".join(f"b{i}" for i in range(100)))
+    (bench / "phish.txt").write_text("\n".join(f"p{i}" for i in range(10)))
+    (bench / "benchmark-005" / "0.txt").write_text("p0\np4")
+    (bench / "benchmark-005" / "1.txt").write_text("p8\np9")
+    return run, ["--features", str(feats), "--benchmark", str(bench), "--out", str(tmp_path / "report.md")]
+
+
+def test_known_scores_give_known_rates(world):
+    run, args = world
+    evaluate.main([str(run), *args])
+    report = json.loads((run / "report.json").read_text())
+
+    transfer = {t["val_fpr_target"]: t for t in report["thresholds"]}
+    assert transfer[0.01]["val_fpr"] == pytest.approx(0.01)
+    assert transfer[0.01]["test_fpr"] == pytest.approx(0.02)
+    assert transfer[0.001]["val_fpr"] == pytest.approx(0.001)
+    assert transfer[0.001]["test_fpr"] == pytest.approx(0.01)
+
+    # List 0 (p0, p4): flags both at 1e-2 next to 2 benign, only p0 at 1e-3 next to 1 benign.
+    # List 1 (p8, p9): flags p8 only at both thresholds.
+    low = report["base_rates"]["0.05%"]
+    assert low["benchmarks"] == 2
+    assert low["tpr@0.01"]["mean"] == pytest.approx((1.0 + 0.5) / 2)
+    assert low["precision@0.01"]["mean"] == pytest.approx((2 / 4 + 1 / 3) / 2)
+    assert low["fpr@0.01"]["mean"] == pytest.approx(0.02)
+    assert low["tpr@0.001"]["mean"] == pytest.approx(0.5)
+    assert low["precision@0.001"]["mean"] == pytest.approx(0.5)
+    # Ranked lists: p0 b99 p4 ... gives AP (1 + 2/3) / 2; p8 b99 b98 p9 ... gives AP (1 + 2/4) / 2.
+    assert low["ap"]["mean"] == pytest.approx(((1 + 2 / 3) / 2 + (1 + 2 / 4) / 2) / 2)
+    assert low["p_at_r90"]["mean"] == pytest.approx((2 / 3 + 2 / 4) / 2)
+
+    full = report["base_rates"]["full"]
+    assert full["tpr@0.01"]["mean"] == pytest.approx(0.9)
+    assert full["precision@0.01"]["mean"] == pytest.approx(9 / 11)
+    assert full["tpr@0.001"]["mean"] == pytest.approx(0.5)
+    assert full["precision@0.001"]["mean"] == pytest.approx(5 / 6)
+
+    assert report["slices"] == {
+        "seen-brand": {"n": 4, "tpr@0.01": 1.0, "tpr@0.001": 1.0},
+        "unseen-brand": {"n": 4, "tpr@0.01": 1.0, "tpr@0.001": 0.0},
+        "other": {"n": 2, "tpr@0.01": 0.5, "tpr@0.001": 0.5},
+    }
+
+
+def test_benchmark_row_without_score_fails(world):
+    run, args = world
+    scores_test = pl.read_parquet(run / "scores-test.parquet")
+    scores_test.filter(pl.col("sha256") != "p9").write_parquet(run / "scores-test.parquet")
+
+    with pytest.raises(SystemExit, match="1 benchmark rows have no test score"):
+        evaluate.main([str(run), *args])

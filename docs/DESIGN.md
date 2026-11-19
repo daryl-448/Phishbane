@@ -28,11 +28,13 @@ PhreshPhish rows hold `url`, `html`, `label`, `target`, `date`, and `lang`. The 
 
 ## Splits
 
-The official split is temporal. Train dates run from 2024-07-04 to 2025-09-08. Test dates run from 2025-09-08 to 2025-12-16. A model trained on train and scored on test is therefore scored on pages collected after its training data.
+The official split is temporal. Train dates run from 2024-07-02 to 2025-09-08. Test dates run from 2025-09-08 to 2025-12-16. The two splits share only 2025-09-08, so a model trained on train is scored on pages collected after its training data, except for that one day.
 
 - `val` is the last 30 days of the train rows we load. Thresholds are picked on `val` only.
 - Test metrics follow the PhreshPhish protocol. Each benchmark is `benchmark/benign.txt` plus one phish list. Report the mean and a 95% bootstrap confidence interval over all benchmarks at a base rate.
-- The `unseen-brand` slice holds test phish whose `target` never appears in the loaded train rows. `target == "other"` is reported as its own slice.
+- The folder `benchmark-005` holds lists at a 0.05% phish base rate. The folders `benchmark-010`, `-050`, `-100`, and `-500` hold 0.1%, 0.5%, 1%, and 5%. The full benchmark, `benign.txt` plus `phish.txt`, is 24% phish.
+- The threshold-free metrics are average precision and P@R=0.90, the best precision at a recall of at least 0.90. Table 4 of the PhreshPhish paper reports the same two. The thresholded metrics are TPR, FPR, and precision at the thresholds picked on `val` at FPR 1e-2 and 1e-3.
+- The `unseen-brand` slice holds test phish whose `target` never appears among the loaded train phish. `target == "other"` is reported as its own slice. Train labels 61% of its phish `other`, and the benchmark labels 2.4% `other`. A brand that train labels `other` therefore counts as unseen, so the slice overstates how new its brands are.
 
 ## Data shapes
 
@@ -47,10 +49,11 @@ The official split is temporal. Train dates run from 2024-07-04 to 2025-09-08. T
 | `target` | str or null | Impersonated brand |
 | `date` | date | Collection date |
 | `url` | str | Page URL |
-| `host`, `reg_domain` | str | URL host and registered domain |
+| `host`, `reg_domain` | str | URL host and registered domain. The public suffix list includes its private section, so a page on `pages.dev` gets the tenant's domain. |
 | `title` | str | `<title>` text |
 | `text` | str | Visible text, first 2,000 characters |
 | `form_actions`, `link_domains`, `script_domains` | str | Space-joined registered domains |
-| numeric DOM counts | int32 or float32 | Forms, password inputs, inputs, external form actions, links, external link fraction, scripts, iframes, HTML length, meta refresh |
+| `n_forms`, `n_password_inputs`, `n_inputs`, `n_external_form_actions`, `n_links`, `n_scripts`, `n_iframes`, `html_length`, `n_meta_refresh` | int32 | DOM counts. `html_length` is in characters. |
+| `external_link_fraction` | float32 | Share of `<a href>` that point to another registered domain |
 
 `Scores` is one file `runs/<model>/scores-{val,test}.parquet` with columns `sha256, score`. `scripts/evaluate.py` reads only `Scores` and labels. Every model, from stage 1 to the full cascade, is compared by writing a `Scores` file.
