@@ -19,10 +19,8 @@ def main() -> None:
     snapshot_download(REPO, repo_type="dataset", local_dir=RAW, revision=REVISION, allow_patterns=["benchmark/*"])
     for split, n in (("test", args.test_shards), ("train", args.train_shards)):
         for i in range(min(n, N_SHARDS[split])):
-            name = f"data/{split}-{i:03d}.parquet"
-            if not (RAW / name).exists():
-                hf_hub_download(REPO, name, repo_type="dataset", revision=REVISION, local_dir=RAW)
-                print("fetched", name, flush=True)
+            # hf_hub_download reuses a local file only when its recorded commit matches REVISION.
+            hf_hub_download(REPO, f"data/{split}-{i:03d}.parquet", repo_type="dataset", revision=REVISION, local_dir=RAW)
 
 
 if __name__ == "__main__":
