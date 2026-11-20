@@ -7,4 +7,6 @@ runs/*
 !runs/*/
 runs/*/*
 !runs/*/report.json
+!runs/*/select.json
+!runs/*/errors.md
 prototypes/
