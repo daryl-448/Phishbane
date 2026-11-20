@@ -1,10 +1,13 @@
 import math
 
+import numpy as np
 import polars as pl
 import pytest
 from scipy.sparse.linalg import norm
+from sklearn.metrics import roc_auc_score
 
-from antiphish.stage1 import DOM_PATH_FEATURES, dom_paths
+from antiphish.stage1 import DOM_PATH_FEATURES, SELECT_MAX_FPR, dom_paths, fit, stack
+from antiphish.views import NUMERIC
 
 
 def bags(keys, counts):
@@ -26,3 +29,53 @@ def test_dom_paths_sums_a_column_before_log1p_and_scales_rows_to_unit_norm():
     )
     assert x[1].nnz == 0
     assert dict(zip(x[2].indices.tolist(), x[2].data)) == pytest.approx({3: 1.0})
+
+
+def pages(n, seed, signal):
+    """StaticView rows that share one URL and carry one signal. With "dom_paths", phish pages have a DOM key that benign
+    pages lack. With "length", phish pages are mid-sized and benign pages tiny or huge: a linear model on
+    log1p(html_length) cannot rank that band, and trees can."""
+    rng = np.random.default_rng(seed)
+    y = np.arange(n) % 2
+    if signal == "length":
+        benign = np.where(rng.random(n) < 0.5, rng.integers(10, 500, n), rng.integers(500_000, 5_000_000, n))
+        length = np.where(y == 1, rng.integers(5_000, 50_000, n), benign)
+    else:
+        length = rng.integers(10, 5_000_000, n)
+    return pl.DataFrame(
+        {
+            "y": y.astype(np.int8),
+            **{c: np.zeros(n, np.int32) for c in NUMERIC},
+            "html_length": length.astype(np.int32),
+            "dom_keys": [[7 if phish and signal == "dom_paths" else 8, 9] for phish in y],
+            "dom_counts": [[3, 1]] * n,
+        }
+    ).with_columns(
+        pl.lit("https://example.com/").alias("url"),
+        *(pl.lit("").alias(c) for c in ("title", "text", "form_actions", "link_domains", "script_domains")),
+    )
+
+
+def test_url_html_dom_learns_dom_paths_and_its_stack_scores_rows():
+    train, val = pages(400, 0, "dom_paths"), pages(200, 1, "dom_paths")
+    base, _ = fit("url_html_dom", train, val)
+    model, info = stack(base, train, val)
+    y, scores = val["y"].to_numpy(), model.decision_function(val)
+
+    assert roc_auc_score(y, base.decision_function(val)) == 1.0
+    assert scores.shape == (val.height,)
+    assert roc_auc_score(y, scores) == 1.0
+    assert info["val_pauc"] == pytest.approx(roc_auc_score(y, scores, max_fpr=SELECT_MAX_FPR))
+    assert info["tree_iters"] >= 1
+    assert info["folds"] == 5
+
+
+def test_stacked_trees_use_numeric_values_beside_the_base_margin():
+    # The url model sees one URL, so its margin is the same for every row. Only html_length can rank these pages.
+    train, val = pages(400, 0, "length"), pages(200, 1, "length")
+    base, _ = fit("url", train, val)
+    model, _ = stack(base, train, val)
+    y = val["y"].to_numpy()
+
+    assert roc_auc_score(y, base.decision_function(val)) == 0.5
+    assert roc_auc_score(y, model.decision_function(val)) > 0.99

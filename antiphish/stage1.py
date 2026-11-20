@@ -2,16 +2,22 @@
 
 Linear and hashed on purpose. Every block is murmurhash3 of a token (a HashingVectorizer, or the DOM path keys that
 views.py writes) or a log1p-and-standardize of a DOM count, so the fitted model is a weight vector plus a few means and
-scales that JavaScript can evaluate.
+scales that JavaScript can evaluate. A stacked run (STACKED) adds boosted trees on a linear model's margin and the raw
+DOM counts, so it is not a weight vector.
 """
+
+from dataclasses import dataclass
 
 import numpy as np
 import polars as pl
 from scipy import sparse
+from sklearn.base import clone
 from sklearn.compose import ColumnTransformer
+from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.feature_extraction.text import HashingVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import roc_auc_score
+from sklearn.model_selection import StratifiedKFold
 from sklearn.pipeline import Pipeline, make_pipeline
 from sklearn.preprocessing import FunctionTransformer, StandardScaler, normalize
 
@@ -20,6 +26,7 @@ from antiphish.views import NUMERIC
 C_GRID = (1.0, 3.0, 10.0, 30.0, 100.0)
 SELECT_MAX_FPR = 1e-2
 DOM_PATH_FEATURES = 1 << 20
+STACK_FOLDS = 5
 
 URL = ("url", HashingVectorizer(analyzer="char", ngram_range=(3, 5), n_features=1 << 20), "url")
 WORDS = HashingVectorizer(n_features=1 << 20)
@@ -51,6 +58,7 @@ MODELS = {
     ],
 }
 MODELS["url_html_dom"] = [*MODELS["url_html"], ("dom_paths", FunctionTransformer(dom_paths), ["dom_keys", "dom_counts"])]
+STACKED = {"url_html_trees": "url_html", "url_html_dom_trees": "url_html_dom"}  # stacked run: its base in MODELS
 
 
 def fit(name: str, train: pl.DataFrame, val: pl.DataFrame) -> tuple[Pipeline, dict]:
@@ -66,4 +74,45 @@ def fit(name: str, train: pl.DataFrame, val: pl.DataFrame) -> tuple[Pipeline, di
         "C": best,
         "val_pauc_by_C": {c: auc for c, (auc, _) in grid.items()},
         "n_features": x_train.shape[1],
+    }
+
+
+@dataclass(frozen=True)
+class Stacked:
+    """Boosted trees on [margin of the base fitted on all of train, raw NUMERIC values]."""
+
+    base: Pipeline
+    trees: HistGradientBoostingClassifier
+
+    def decision_function(self, rows: pl.DataFrame) -> np.ndarray:
+        return self.trees.decision_function(_tree_inputs(self.base.decision_function(rows), rows))
+
+
+def _tree_inputs(margin: np.ndarray, rows: pl.DataFrame) -> np.ndarray:
+    return np.column_stack([margin, rows.select(NUMERIC).to_numpy()])
+
+
+def stack(base: Pipeline, train: pl.DataFrame, val: pl.DataFrame) -> tuple[Stacked, dict]:
+    """Fit boosted trees on train's out-of-fold margins and raw NUMERIC values. Each margin comes from a clone of the
+    base's regression, same C, refitted on the base's features of the other folds, so the trees learn from margins of
+    rows the regression did not see."""
+    x, y = base["features"].transform(train), train["y"].to_numpy()
+    margin = np.zeros(train.height)
+    for fold_train, fold_test in StratifiedKFold(STACK_FOLDS, shuffle=True, random_state=0).split(x, y):
+        margin[fold_test] = clone(base["lr"]).fit(x[fold_train], y[fold_train]).decision_function(x[fold_test])
+    trees = HistGradientBoostingClassifier(
+        max_iter=400,
+        learning_rate=0.05,
+        max_leaf_nodes=31,
+        l2_regularization=1.0,
+        early_stopping=True,
+        validation_fraction=0.1,
+        random_state=0,
+    ).fit(_tree_inputs(margin, train), y)
+    model = Stacked(base, trees)
+    return model, {
+        "C": base["lr"].C,
+        "val_pauc": roc_auc_score(val["y"].to_numpy(), model.decision_function(val), max_fpr=SELECT_MAX_FPR),
+        "tree_iters": trees.n_iter_,
+        "folds": STACK_FOLDS,
     }
