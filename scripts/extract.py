@@ -1,7 +1,8 @@
 """Turn raw shards into view shards: data/raw/data/{split}-{i}.parquet to data/features/{split}-{i}.parquet
 (StaticView, --view static) or data/graphs/{split}-{i}.parquet (DomGraph, --view graph).
 
-Safe to rerun: a shard whose output exists is skipped, and each output is written to a temp file and renamed.
+Safe to rerun: a shard whose output exists with the view's schema is skipped, one with another schema is extracted
+again, and each output is written to a temp file and renamed.
 """
 
 import os
@@ -58,11 +59,11 @@ def main() -> None:
     ap.add_argument("--view", choices=VIEWS, default="static")
     args = ap.parse_args()
 
-    out = VIEWS[args.view][0]
+    out, schema, _ = VIEWS[args.view]
     out.mkdir(parents=True, exist_ok=True)
     jobs = [(src, out / src.name) for split in args.splits for src in sorted(RAW.glob(f"{split}-*.parquet"))]
-    todo = [(src, dst) for src, dst in jobs if not dst.exists()]
-    print(f"{len(jobs)} raw shards, {len(jobs) - len(todo)} already extracted, {len(todo)} to do", flush=True)
+    todo = [(src, dst) for src, dst in jobs if not (dst.exists() and pq.read_schema(dst).equals(schema))]
+    print(f"{len(jobs)} raw shards, {len(jobs) - len(todo)} up to date, {len(todo)} to do", flush=True)
 
     t0, failed = time.perf_counter(), []
     with ProcessPoolExecutor(args.workers, mp_context=get_context("spawn")) as pool:
