@@ -47,9 +47,20 @@ SCHEMA = pa.schema(
 # registered domain of a page on a hosting platform is the tenant, not the platform.
 _extract = tldextract.TLDExtract(suffix_list_urls=(), cache_dir=None, include_psl_private_domains=True)
 _SCHEME = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*:")
+_URL_SCHEME = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://")
 _OPTION = re.compile(r"<(/?)(option)\b", re.IGNORECASE)
 _X_OPTION = re.compile(r"<(/?)x-(option)\b", re.IGNORECASE)
 _LABELS = {"benign": 0, "phish": 1}
+
+
+def page_url(url: str) -> str:
+    """The page URL with a scheme. PhreshPhish writes some benign URLs without one (www.imdb.com/title/...) and no
+    phish URL. Those get https, the scheme of 99% of benign URLs that have one, so the missing scheme is neither an
+    empty host nor a benign-only URL pattern."""
+    url = url.strip()
+    if url.startswith("//"):
+        return "https:" + url
+    return url if _URL_SCHEME.match(url) else "https://" + url
 
 
 def url_host(url: str) -> str:
@@ -98,7 +109,7 @@ def _squash(s: str, limit: int) -> str:
 
 
 def static_view(page: dict) -> dict:
-    url, html = page["url"], page["html"] or ""
+    url, html = page_url(page["url"]), page["html"] or ""
     host = url_host(url)
     domain = reg_domain(host) if host else ""
     # Lexbor is quadratic in the <option>s of one <select>: a page with 205k options took minutes. No feature reads

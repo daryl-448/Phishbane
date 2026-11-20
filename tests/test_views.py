@@ -118,3 +118,13 @@ def test_literal_option_text_in_title_and_textarea_is_kept():
 
     assert row["title"] == "Use <OPTION> tags"
     assert row["text"] == "a </option> b x"
+
+
+def test_a_url_without_a_scheme_gets_https_and_its_domain():
+    row = static_view(page("www.imdb.com/title/tt0111161/", '<a href="/chart">x</a>', label="benign"))
+    assert (row["url"], row["host"], row["reg_domain"]) == ("https://www.imdb.com/title/tt0111161/", "www.imdb.com", "imdb.com")
+    assert row["link_domains"] == "imdb.com" and row["external_link_fraction"] == 0.0
+
+
+def test_a_url_with_a_scheme_is_kept():
+    assert static_view(page("http://login.example.net/a", ""))["url"] == "http://login.example.net/a"
