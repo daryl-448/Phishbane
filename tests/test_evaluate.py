@@ -79,10 +79,11 @@ def test_known_scores_give_known_rates(world):
     assert full["tpr@0.001"]["mean"] == pytest.approx(0.5)
     assert full["precision@0.001"]["mean"] == pytest.approx(5 / 6)
 
+    # Test benign has 100 pages, so test FPR 1e-3 and 1e-4 both allow none: the threshold is the top benign, 999.
     assert report["slices"] == {
-        "seen-brand": {"n": 4, "tpr@0.01": 1.0, "tpr@0.001": 1.0},
-        "unseen-brand": {"n": 4, "tpr@0.01": 1.0, "tpr@0.001": 0.0},
-        "other": {"n": 2, "tpr@0.01": 0.5, "tpr@0.001": 0.5},
+        "seen-brand": {"n": 4, "tpr@0.01": 1.0, "tpr@0.001": 1.0, "tpr@test0.001": 1.0, "tpr@test0.0001": 1.0},
+        "unseen-brand": {"n": 4, "tpr@0.01": 1.0, "tpr@0.001": 0.0, "tpr@test0.001": 0.0, "tpr@test0.0001": 0.0},
+        "other": {"n": 2, "tpr@0.01": 0.5, "tpr@0.001": 0.5, "tpr@test0.001": 0.5, "tpr@test0.0001": 0.5},
     }
 
 
@@ -153,3 +154,21 @@ def test_fixed_test_fpr_thresholds_come_from_test_benign_scores(world, monkeypat
     assert full["fpr@test0.001"]["mean"] == 0.0
     assert full["tpr@test0.001"]["mean"] == pytest.approx(0.5)
     assert full["precision@test0.001"]["mean"] == 1.0
+
+
+def test_brand_slices_report_tpr_at_test_fpr_thresholds(world, monkeypatch):
+    # Test FPR 0.02 puts the threshold at 0, under every phish. Test FPR 0.001 puts it at 999: the seen-brand phish
+    # (1000) pass, the unseen-brand phish (995) do not, and one of the two other phish (1000, 500) passes.
+    monkeypatch.setattr(evaluate, "TEST_FPRS", (0.02, 0.001))
+    run, args = world
+    evaluate.main([str(run), *args])
+    slices = json.loads((run / "report.json").read_text())["slices"]
+
+    assert {name: (s["tpr@test0.02"], s["tpr@test0.001"]) for name, s in slices.items()} == {
+        "seen-brand": (1.0, 1.0),
+        "unseen-brand": (1.0, 0.0),
+        "other": (1.0, 0.5),
+    }
+    report = (run.parent / "report.md").read_text()
+    assert "| run | slice | phish | TPR@0.01 | TPR@0.001 | TPR@test 0.02 | TPR@test 0.001 |" in report
+    assert "| run | unseen-brand | 4 | 1.0000 | 0.0000 | 1.0000 | 0.0000 |" in report

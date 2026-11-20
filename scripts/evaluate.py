@@ -130,6 +130,7 @@ def evaluate_run(run: Path, labels: pl.DataFrame, val_ids: pl.DataFrame, seen_br
     for name in ("seen-brand", "unseen-brand", "other"):
         phish = lookup(test, targets.filter(pl.col("slice") == name)["sha256"].to_list())
         slices[name] = {"n": len(phish)} | {f"tpr@{fpr:g}": float((phish > t).mean()) for fpr, t in thresholds.items()}
+        slices[name] |= {f"tpr@test{fpr:g}": float((phish > t).mean()) for fpr, t in test_thresholds.items()}
 
     transfer = [
         {
@@ -163,7 +164,7 @@ def markdown(reports: list[dict]) -> str:
     fprs = [f"{f:g}" for f in VAL_FPRS]
     head = ["base rate", "run", "AP", "AP min-max", "P@R=0.90"] + [f"{m}@{f}" for f in fprs for m in ("TPR", "P")]
     lines = [
-        "# Stage-1 comparison",
+        "# Run comparison",
         "",
         "Mean over the benchmarks at each base rate, with a 95% bootstrap interval. TPR@x and P@x use the threshold "
         "picked at val FPR x. P@R=0.90 is the best precision at recall of at least 0.90.",
@@ -202,11 +203,19 @@ def markdown(reports: list[dict]) -> str:
             row = [r["run"], f"{t['val_fpr_target']:g}", str(t["val_benign"]), f"{t['val_fpr']:.5f}", f"{t['test_fpr']:.5f}"]
             lines.append("| " + " | ".join(row) + " |")
 
-    lines += ["", "## Brand slices of the full benchmark phish", "", "| run | slice | phish | " + " | ".join(f"TPR@{f}" for f in fprs) + " |"]
-    lines.append("|" + " --- |" * (3 + len(fprs)))
+    keys = [f"tpr@{f}" for f in fprs] + [f"tpr@test{f}" for f in tfprs]
+    lines += [
+        "",
+        "## Brand slices of the full benchmark phish",
+        "",
+        "TPR@x uses the threshold picked at val FPR x. TPR@test x uses the threshold at test FPR x on benign.txt.",
+        "",
+        "| run | slice | phish | " + " | ".join(f"TPR@{f}" for f in fprs) + " | " + " | ".join(f"TPR@test {f}" for f in tfprs) + " |",
+        "|" + " --- |" * (3 + len(keys)),
+    ]
     for r in reports:
         for name, s in r["slices"].items():
-            lines.append("| " + " | ".join([r["run"], name, str(s["n"])] + ["undefined" if s[f"tpr@{f}"] is None else f"{s[f'tpr@{f}']:.4f}" for f in fprs]) + " |")
+            lines.append("| " + " | ".join([r["run"], name, str(s["n"])] + ["undefined" if s[k] is None else f"{s[k]:.4f}" for k in keys]) + " |")
     return "\n".join(lines) + "\n"
 
 

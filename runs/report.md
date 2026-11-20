@@ -1,4 +1,4 @@
-# Stage-1 comparison
+# Run comparison
 
 Mean over the benchmarks at each base rate, with a 95% bootstrap interval. TPR@x and P@x use the threshold picked at val FPR x. P@R=0.90 is the best precision at recall of at least 0.90.
 
@@ -47,11 +47,13 @@ The threshold is set on the scores of benign.txt so that the test FPR is x, the 
 
 ## Brand slices of the full benchmark phish
 
-| run | slice | phish | TPR@0.01 | TPR@0.001 |
-| --- | --- | --- | --- | --- |
-| url | seen-brand | 12587 | 0.8347 | 0.5545 |
-| url | unseen-brand | 15209 | 0.8496 | 0.4175 |
-| url | other | 680 | 0.9662 | 0.5353 |
-| url_html | seen-brand | 12587 | 0.8620 | 0.6611 |
-| url_html | unseen-brand | 15209 | 0.8500 | 0.5147 |
-| url_html | other | 680 | 0.9382 | 0.7574 |
+TPR@x uses the threshold picked at val FPR x. TPR@test x uses the threshold at test FPR x on benign.txt.
+
+| run | slice | phish | TPR@0.01 | TPR@0.001 | TPR@test 0.001 | TPR@test 0.0001 |
+| --- | --- | --- | --- | --- | --- | --- |
+| url | seen-brand | 12587 | 0.8347 | 0.5545 | 0.5726 | 0.2696 |
+| url | unseen-brand | 15209 | 0.8496 | 0.4175 | 0.4369 | 0.1871 |
+| url | other | 680 | 0.9662 | 0.5353 | 0.5765 | 0.1897 |
+| url_html | seen-brand | 12587 | 0.8620 | 0.6611 | 0.6061 | 0.3452 |
+| url_html | unseen-brand | 15209 | 0.8500 | 0.5147 | 0.4063 | 0.1744 |
+| url_html | other | 680 | 0.9382 | 0.7574 | 0.6647 | 0.3059 |
