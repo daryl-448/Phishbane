@@ -50,16 +50,17 @@ def matcher():
 
 
 def test_brand_in_title_on_a_foreign_domain_is_claimed_and_not_legit(matcher):
-    assert matcher.claim(view(title="Netflix - Sign In", reg_domain="netflix-billing.xyz")) == Claim(NETFLIX, 3.0, False)
+    assert matcher.claim(view(title="Netflix - Sign In", reg_domain="netflix-billing.xyz")) == Claim(NETFLIX, 3.0, False, False)
 
 
 def test_same_page_on_the_brand_domain_is_legit(matcher):
-    assert matcher.claim(view(title="Netflix - Sign In", reg_domain="netflix.com")) == Claim(NETFLIX, 3.0, True)
+    assert matcher.claim(view(title="Netflix - Sign In", reg_domain="netflix.com")) == Claim(NETFLIX, 3.0, True, True)
 
 
 @pytest.mark.parametrize("domain", ["amazon.de", "amazon.co.jp", "amazon.net"])
 def test_cctld_and_generic_variants_of_a_brand_domain_are_legit(matcher, domain):
-    assert matcher.claim(view(title="Amazon.com: Sign In", reg_domain=domain)).legit
+    claim = matcher.claim(view(title="Amazon.com: Sign In", reg_domain=domain))
+    assert claim.legit and not claim.owned
 
 
 @pytest.mark.parametrize("domain", ["amazon.xyz", "amazon.github.io", "amazon-login.de", "evil.com"])
@@ -78,7 +79,7 @@ def test_a_key_rare_in_benign_titles_still_counts_in_the_title_and_ties_go_to_th
 
 
 def test_a_strong_alias_in_a_form_action_domain_claims(matcher):
-    assert matcher.claim(view(form_actions="paypal-verify.top")) == Claim(PAYPAL, 2.0, False)
+    assert matcher.claim(view(form_actions="paypal-verify.top")) == Claim(PAYPAL, 2.0, False, False)
 
 
 def test_a_key_common_in_benign_form_actions_stops_counting_there(matcher):
@@ -92,13 +93,13 @@ def test_a_form_posting_to_a_brand_domain_claims_the_brand(matcher):
 
 
 def test_two_text_hits_claim_and_one_does_not(matcher):
-    assert matcher.claim(view(text="Your iCloud storage is full. Upgrade iCloud now.")) == Claim(APPLE, 1.0, False)
+    assert matcher.claim(view(text="Your iCloud storage is full. Upgrade iCloud now.")) == Claim(APPLE, 1.0, False, False)
     assert matcher.claim(view(text="Your iCloud storage is full.")) is None
 
 
 def test_a_cjk_alias_matches_inside_text(matcher):
     claim = matcher.claim(view(text="楽天カードをご利用いただきありがとうございます。楽天市場でのお買い物", reg_domain="rakuten-card.top"))
-    assert claim == Claim(RAKUTEN, 1.0, False)
+    assert claim == Claim(RAKUTEN, 1.0, False, False)
 
 
 def test_an_ascii_alias_next_to_cjk_text_matches(matcher):

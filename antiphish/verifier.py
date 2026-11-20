@@ -14,6 +14,8 @@ TEXT_CHARS = 1000
 MAX_NUM_TOKENS = 512
 OTHER = "A different company or the site's own business."
 _DELEGATES = {"gpu": BaseOptions.Delegate.GPU, "cpu": BaseOptions.Delegate.CPU}
+# Change this when the question, the context, or the model changes, so cached probabilities are not reused.
+VERSION = "e1-choice-np-1000c-512t-eg2-270m"
 
 
 class Verifier:

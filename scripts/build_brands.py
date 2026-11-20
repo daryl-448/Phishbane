@@ -47,7 +47,8 @@ QLEVER = "https://qlever.dev/api/wikidata"  # qlever.cs.uni-freiburg.de/api/wiki
 WDQS = "https://query.wikidata.org/sparql"
 ENTITY = "http://www.wikidata.org/entity/"
 
-# English plus every language over 0.1% of the loaded PhreshPhish rows (lang column, 2026-11-20), in that order.
+# English plus every language over 0.1% of the loaded PhreshPhish rows, train and test (lang column, 2026-11-20), in
+# that order. The list was chosen once and is fixed here; the script does not recompute it.
 # "mul" is Wikidata's label for all languages, which many items now carry instead of an English one. Chinese labels
 # sit under several variant codes.
 LANGS = ("en", "mul", "ja", "fr", "de", "it", "es", "nl", "pt", "da", "sv", "tr", "pl", "ko", "ru",

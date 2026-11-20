@@ -3,7 +3,10 @@
 s1 is the url_html score and p the verifier probability of the page's claim (runs/brand/claims, from brand_check.py).
 
     flag rule:  a claim, not legit, p >= tau  ->  s1 + OFFSET
-    allow rule: a claim, legit, p >= tau      ->  s1 - OFFSET
+    allow rule: a claim, owned, p >= tau      ->  s1 - OFFSET
+
+legit also accepts a ccTLD or generic variant of a brand domain (amazon.de for amazon.com). That is enough to withhold a
+flag, not to push a page below every other page, so the allow rule needs the exact domain (owned).
 
 OFFSET exceeds the range of s1, so flagged pages rank above every other page and allowed pages below. Every other
 page keeps s1. (cap, max_rank, tau) is picked once, on runs/cascade (both rules), by val ROC AUC up to FPR 1e-2, the
@@ -31,20 +34,22 @@ CLAIMS = RUNS / "brand" / "claims"
 STAGE1 = RUNS / "url_html"
 FEATURES = ROOT / "data" / "features"
 OFFSET = 100.0
-TAUS = (0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)
+TAUS = (0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.99, 0.995, 0.999)
 RULES = {"cascade": ("flag", "allow"), "cascade-flag": ("flag",), "cascade-allow": ("allow",)}
 CLAIM_FILE = re.compile(r"val-cap(\w+)-rank(\w+)\.parquet")
 
 
 def cascade(s1: pl.DataFrame, claims: pl.DataFrame, tau: float, rules=("flag", "allow")) -> pl.DataFrame:
-    """Scores for every row of s1 (sha256, score). Rows absent from claims, or without a claim, keep s1."""
-    df = s1.join(claims, on="sha256", how="left")
+    """Scores for every row of s1 (sha256, score), in s1's order. Rows absent from claims, or without a claim, keep s1."""
+    if claims["sha256"].n_unique() != claims.height:
+        sys.exit("claims hold a page twice; rerun brand_check.py")
+    df = s1.join(claims, on="sha256", how="left", maintain_order="left")
     passed = pl.col("brand").is_not_null() & (pl.col("p") >= tau)
     shift = pl.lit(0.0)
     if "flag" in rules:
         shift = pl.when(passed & ~pl.col("legit")).then(OFFSET).otherwise(shift)
     if "allow" in rules:
-        shift = pl.when(passed & pl.col("legit")).then(-OFFSET).otherwise(shift)
+        shift = pl.when(passed & pl.col("owned")).then(-OFFSET).otherwise(shift)
     return df.select("sha256", score=pl.col("score") + shift)
 
 
@@ -68,6 +73,8 @@ def main() -> None:
     for path in sorted(CLAIMS.glob("val-*.parquet")):
         cap, max_rank = CLAIM_FILE.fullmatch(path.name).groups()
         claims = pl.read_parquet(path)
+        if claims.height != val.height or set(claims["sha256"]) != set(val["sha256"]):
+            sys.exit(f"{path} must hold exactly the val split; rerun brand_check.py val")
         for tau in TAUS:
             score = cascade(val.select("sha256", "score"), claims, tau)["score"].to_numpy()
             grid.append({"cap": cap, "max_rank": max_rank, "tau": tau,

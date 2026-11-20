@@ -115,7 +115,8 @@ def is_legit(reg_domain: str, domains: Collection[str]) -> bool:
 class Claim:
     brand: str  # Wikidata QID
     score: float
-    legit: bool  # the page's registered domain belongs to the brand
+    legit: bool  # the page's registered domain belongs to the brand, or is a ccTLD or generic variant of one of its domains
+    owned: bool  # the page's registered domain is one of the brand's domains
 
 
 _COLUMN = {"title": "title", "form": "form_actions", "text": "text"}  # StaticView column each field reads
@@ -197,4 +198,5 @@ class Matcher:
         best = min(score, key=lambda b: (-score[b], self._rank[b], b))
         if score[best] < MIN_SCORE:
             return None
-        return Claim(self._brands[best], score[best], is_legit(view["reg_domain"], self._domains[best]))
+        domains = self._domains[best]
+        return Claim(self._brands[best], score[best], is_legit(view["reg_domain"], domains), view["reg_domain"] in domains)

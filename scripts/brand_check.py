@@ -1,11 +1,11 @@
 """Stage-2 brand check: each page's alias claim and the verifier's probability that the page is the claimed brand.
 
 For each matcher configuration (cap, max_rank) writes runs/brand/claims/{split}-cap{cap}-rank{max_rank}.parquet with
-one row per page: sha256, brand (null without a claim), score, legit, p. val holds the val split; test holds every
+one row per page: sha256, brand (null without a claim), score, legit, owned, p. val holds the val split; test holds every
 benchmark row (benign.txt and every phish list). Thresholds on p are swept later without the model.
 
-Verifier results are cached by (sha256, brand) in runs/brand/verifier.parquet, so configurations that claim the same
-brand share calls and a rerun after a crash resumes. libmediapipe holds a usage-logging endpoint, so the script
+Verifier results are cached by (sha256, brand) in runs/brand/verifier-{device}-{VERSION}.parquet, so configurations
+that claim the same brand share calls and a rerun after a crash resumes. libmediapipe holds a usage-logging endpoint, so the script
 refuses to load the model unless the network is down:
 
     unshare --map-current-user -n uv run --offline python scripts/brand_check.py val
@@ -23,7 +23,7 @@ import polars as pl
 
 from antiphish.brands import Matcher
 from antiphish.splits import split_val
-from antiphish.verifier import Verifier
+from antiphish.verifier import VERSION, Verifier
 
 ROOT = Path(__file__).resolve().parent.parent
 BRANDS = ROOT / "data" / "brands"
@@ -31,11 +31,17 @@ FEATURES = ROOT / "data" / "features"
 BENCHMARK = ROOT / "data" / "raw" / "benchmark"
 MODEL = ROOT / "data" / "models" / "embeddinggemma-2-text-270m.litertlm"
 OUT = ROOT / "runs" / "brand"
-CACHE = OUT / "verifier.parquet"
 CAPS = (1, 2, 3, 5, 10, None)
 MAX_RANKS = (10_000, 100_000, None)
 COLUMNS = ["sha256", "title", "text", "form_actions", "reg_domain"]
 FLUSH_CALLS = 1000
+
+
+def cache_path(device: str) -> Path:
+    """Verifier probabilities keyed by (sha256, brand), one file per device and verifier version."""
+    return OUT / f"verifier-{device}-{VERSION}.parquet"
+
+
 CACHE_SCHEMA = {"sha256": pl.String, "brand": pl.String, "p": pl.Float64, "ms": pl.Float32}
 
 
@@ -74,7 +80,7 @@ def require_offline() -> None:
 
 
 def verify(pending: pl.DataFrame, cache: pl.DataFrame, device: str) -> pl.DataFrame:
-    """Run the verifier on pending (sha256, brand, title, text, name, description) rows, flushing to CACHE."""
+    """Run the verifier on pending (sha256, brand, title, text, name, description) rows, flushing to the cache."""
     require_offline()
     done: list[dict] = []
     last = time.perf_counter()
@@ -85,7 +91,7 @@ def verify(pending: pl.DataFrame, cache: pl.DataFrame, device: str) -> pl.DataFr
             done.append({"sha256": r["sha256"], "brand": r["brand"], "p": p, "ms": (time.perf_counter() - t0) * 1000})
             if i % FLUSH_CALLS == 0 or i == pending.height:
                 cache = pl.concat([cache, pl.DataFrame(done, schema=CACHE_SCHEMA)])
-                write_atomic(cache, CACHE)
+                write_atomic(cache, cache_path(device))
                 ms = statistics.median(d["ms"] for d in done)
                 print(f"  {i}/{pending.height} calls, median {ms:.0f} ms, {time.perf_counter() - last:.0f} s", flush=True)
                 done, last = [], time.perf_counter()
@@ -109,14 +115,16 @@ def main(argv: list[str] | None = None) -> None:
     for max_rank in args.max_rank:
         for cap in args.cap:
             m = Matcher(table, max_rank, stats, cap)
-            rows = [(c.brand, c.score, c.legit) if (c := m.claim(v)) else (None, None, None) for v in views]
-            claims[cap, max_rank] = pl.DataFrame(rows, schema={"brand": pl.String, "score": pl.Float64, "legit": pl.Boolean},
+            rows = [(c.brand, c.score, c.legit, c.owned) if (c := m.claim(v)) else (None, None, None, None) for v in views]
+            claims[cap, max_rank] = pl.DataFrame(rows, schema={"brand": pl.String, "score": pl.Float64, "legit": pl.Boolean,
+                                                         "owned": pl.Boolean},
                                                  orient="row").with_columns(sha256=pages["sha256"])
             print(f"cap {cap}, max_rank {max_rank}: {claims[cap, max_rank]['brand'].is_not_null().sum()} claims "
                   f"of {pages.height} pages", flush=True)
     print(f"claims in {time.perf_counter() - t0:.0f} s", flush=True)
 
-    cache = pl.read_parquet(CACHE) if CACHE.exists() else pl.DataFrame(schema=CACHE_SCHEMA)
+    path = cache_path(args.device)
+    cache = pl.read_parquet(path) if path.exists() else pl.DataFrame(schema=CACHE_SCHEMA)
     wanted = pl.concat([c.select("sha256", "brand") for c in claims.values()]).drop_nulls().unique()
     pending = (wanted.join(cache, on=["sha256", "brand"], how="anti")
                .join(pages.select("sha256", "title", "text"), on="sha256")
@@ -128,7 +136,7 @@ def main(argv: list[str] | None = None) -> None:
     for (cap, max_rank), c in claims.items():
         out = c.join(cache.select("sha256", "brand", "p"), on=["sha256", "brand"], how="left")
         assert out.height == pages.height and out.filter(pl.col("brand").is_not_null() & pl.col("p").is_null()).is_empty()
-        write_atomic(out.select("sha256", "brand", "score", "legit", "p"), config_path(args.split, cap, max_rank))
+        write_atomic(out.select("sha256", "brand", "score", "legit", "owned", "p"), config_path(args.split, cap, max_rank))
     print(f"model calls: {pending.height}; wrote {len(claims)} files of {pages.height} rows; "
           f"{time.perf_counter() - t0:.0f} s")
 
