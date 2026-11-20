@@ -3,7 +3,7 @@ name = "anti-phish"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
-    "beautifulsoup4>=4.15.0",
+    "beautifulsoup4==4.12.3",
     "huggingface-hub>=2.4.0",
     "mediapipe==1.2.3",
     "numpy>=2.5.5",
