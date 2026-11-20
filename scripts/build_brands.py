@@ -23,12 +23,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import defaultdict
-from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import polars as pl
-from wordfreq import zipf_frequency
 
 from antiphish.views import reg_domain
 
@@ -237,11 +235,6 @@ def slug(s: str) -> str:
     return "".join(c for c in s if c.isascii() and c.isalnum())
 
 
-@lru_cache(maxsize=None)
-def zipf(alias: str) -> float:
-    return zipf_frequency(alias.lower(), "en")
-
-
 def load_tranco() -> dict[str, int]:
     """Best rank per registered domain."""
     ranks: dict[str, int] = {}
@@ -395,7 +388,6 @@ def build_rows(seeds, own, ranks, parents, children) -> tuple[list[dict], dict]:
             "name": name,
             "description": descriptions.get(q, ""),
             "aliases": aliases,
-            "alias_zipf": [zipf(a) for a in aliases],
             "domains": own_domains + group,
             "rank": ranks[own_domains[0]],
             "_wikidata_aliases": {slug(t) for _, _, t in item_texts},
@@ -456,7 +448,7 @@ def main() -> None:
     brands = pl.DataFrame(
         [{k: v for k, v in r.items() if not k.startswith("_")} for r in rows],
         schema={"brand": pl.String, "name": pl.String, "description": pl.String, "aliases": pl.List(pl.String),
-                "alias_zipf": pl.List(pl.Float64), "domains": pl.List(pl.String), "rank": pl.Int32},
+                "domains": pl.List(pl.String), "rank": pl.Int32},
     )
     write_atomic(OUT / "brands.parquet", brands.write_parquet)
     write_atomic(OUT / "targets.parquet", pl.DataFrame({"target": targets, "brand": [mapping[t] for t in targets]},

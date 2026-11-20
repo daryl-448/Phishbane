@@ -1,14 +1,15 @@
 """Which brand a page names, by alias matching, and whether the page's registered domain belongs to it.
 
-Ported from the U1 alias_strict candidate. The brand table (data/brands/brands.parquet) holds facts; the
+Ported from the U1 alias_strict candidate. The brand table (data/brands/brands.parquet) holds facts, the alias
+stats (data/brands/alias_stats.parquet, from scripts/fit_aliases.py) measure how generic each key is, and the
 matching policy lives here.
 """
 
 import re
 import sys
 import unicodedata
-from collections import defaultdict
-from collections.abc import Collection, Mapping
+from collections import Counter, defaultdict
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -16,7 +17,7 @@ import ahocorasick
 import polars as pl
 import tldextract
 
-WEAK_ZIPF = 3.0  # an alias this common in English (netflix 4.19, apple 4.76) counts only in the title
+FIELDS = ("title", "form", "text")
 TITLE_WEIGHT = 3.0
 FORM_WEIGHT = 2.0
 TEXT_WEIGHT = 0.5
@@ -117,14 +118,20 @@ class Claim:
     legit: bool  # the page's registered domain belongs to the brand
 
 
-class Matcher:
-    """U1 alias_strict scoring over a brand table: title 3, form-action domain 2, text 0.5 per strong hit up to 3.
+_COLUMN = {"title": "title", "form": "form_actions", "text": "text"}  # StaticView column each field reads
 
-    Weak aliases count only in the title. Form actions hold the page's own domain when the action is relative, so a
-    weak alias there (apple-recipes.com) would claim the brand from the site's own search form.
+
+class Matcher:
+    """U1 alias_strict scoring over a brand table: title 3, form-action domain 2, text 0.5 per hit up to 3.
+
+    With max_benign set, a key counts in a field only while its benign count there (stats, from fit_aliases.py) is
+    below max_benign: "login" (login.gov) titles 1,157 train benign pages off its domain, "paypal" 5. Form actions
+    hold the page's own domain when the action is relative, so the form field sees apple-recipes.com on a recipe
+    site's search form.
     """
 
-    def __init__(self, table: pl.DataFrame, max_rank: int | None = None):
+    def __init__(self, table: pl.DataFrame, max_rank: int | None = None, stats: pl.DataFrame | None = None,
+                 max_benign: int | None = None):
         if max_rank is not None:
             table = table.filter(pl.col("rank") <= max_rank)
         self._brands: list[str] = table["brand"].to_list()
@@ -135,32 +142,54 @@ class Matcher:
             for d in domains:
                 self._by_domain[d].append(i)
 
-        # Variants that fold to one key take the highest zipf: the key matches the common spelling too.
-        zipf: dict[str, dict[int, float]] = defaultdict(dict)
-        for i, (aliases, zipfs) in enumerate(zip(table["aliases"].to_list(), table["alias_zipf"].to_list())):
-            for alias, z in zip(aliases, zipfs):
+        named: dict[str, set[int]] = defaultdict(set)  # variants that fold to one key name every brand of each
+        for i, aliases in enumerate(table["aliases"].to_list()):
+            for alias in aliases:
                 if key := _key(alias):
-                    zipf[key][i] = max(z, zipf[key].get(i, z))
-        # Value per key: (every brand it names, the brands for which it is strong).
+                    named[key].add(i)
+        stopped: set[tuple[str, str]] = set()
+        if max_benign is not None:
+            stopped = set(stats.filter(pl.col("benign") >= max_benign).select("key", "field").iter_rows())
+        # Value per key: (the key, every brand it names, the fields it counts in).
         self._automaton = ahocorasick.Automaton()
-        for key, by_brand in zipf.items():
-            self._automaton.add_word(key, (tuple(by_brand), tuple(i for i, z in by_brand.items() if z < WEAK_ZIPF)))
+        for key, brands in named.items():
+            fields = frozenset(f for f in FIELDS if (key, f) not in stopped)
+            self._automaton.add_word(key, (key, tuple(sorted(brands)), fields))
         self._automaton.make_automaton()
+
+    def _hits(self, view: Mapping[str, str], field: str):
+        return (value for _, value in self._automaton.iter(_words(view[_COLUMN[field]])))
+
+    def alias_stats(self, benign: Iterable[Mapping[str, str]]) -> pl.DataFrame:
+        """The stats a stoplisting Matcher takes: per key and field, the number of benign views on which the key hits
+        in that field, counted or not, and names no brand the view's domain is legit for. Keys with no such view have
+        no row."""
+        counts: Counter[tuple[str, str]] = Counter()
+        for view in benign:
+            for field in FIELDS:
+                for key, brands in {key: brands for key, brands, _ in self._hits(view, field)}.items():
+                    if not any(is_legit(view["reg_domain"], self._domains[b]) for b in brands):
+                        counts[key, field] += 1
+        return pl.DataFrame(
+            [(k, f, n) for (k, f), n in counts.items()],
+            schema={"key": pl.String, "field": pl.String, "benign": pl.Int32},
+            orient="row",
+        ).sort(["field", "benign", "key"], descending=[False, True, False])
 
     def claim(self, view: Mapping[str, str]) -> Claim | None:
         """The brand a StaticView row names most strongly, if its score reaches MIN_SCORE. Ties go to the lower rank."""
         score: dict[int, float] = defaultdict(float)
-        for b in {b for _, (named, _) in self._automaton.iter(_words(view["title"])) for b in named}:
+        for b in {b for _, brands, fields in self._hits(view, "title") if "title" in fields for b in brands}:
             score[b] += TITLE_WEIGHT
-        actions = view["form_actions"]
-        form = {b for d in actions.split() for b in self._by_domain.get(d, ())}
-        form.update(b for _, (_, strong) in self._automaton.iter(_words(actions)) for b in strong)
+        form = {b for d in view["form_actions"].split() for b in self._by_domain.get(d, ())}
+        form.update(b for _, brands, fields in self._hits(view, "form") if "form" in fields for b in brands)
         for b in form:
             score[b] += FORM_WEIGHT
         hits: dict[int, int] = defaultdict(int)
-        for _, (_, strong) in self._automaton.iter(_words(view["text"])):
-            for b in strong:
-                hits[b] += 1
+        for _, brands, fields in self._hits(view, "text"):
+            if "text" in fields:
+                for b in brands:
+                    hits[b] += 1
         for b, n in hits.items():
             score[b] += TEXT_WEIGHT * min(n, TEXT_MAX_HITS)
         if not score:
