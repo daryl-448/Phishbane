@@ -16,7 +16,7 @@ This plan orders the work toward the research question in [DESIGN.md](DESIGN.md)
 | U0 | Stage-1 static baseline and evaluation (done) | none | none |
 | U1 | Brand recognizer prototype (done) | U0 | U3, U4 |
 | U2 | Brand-domain check on PhreshPhish, as a `Scores` file for the stage 1 plus stage 2 cascade (stopped on val) | U1 | U3, U4 |
-| U3 | SpecularNet DOM graph as an offline comparison | U0 | U1, U2, U4 |
+| U3 | SpecularNet DOM graph as an offline comparison (done, not ported) | U0 | U1, U2, U4 |
 | U4 | Live capture: an instrumentation script, a crawler, and a daily feed | none | U1, U2, U3 |
 | U5 | Event-driven risk model on captured timelines | U2, U4 | none |
 | U6 | MV3 browser extension built from the same scripts and models | U2, U5 | none |
@@ -64,8 +64,29 @@ The brand check does not beat stage 1 on PhreshPhish val. No U2 cascade was scor
 
 ## U3. SpecularNet comparison
 
-- [ ] Run the released MIT weights zero-shot on the benchmark, then retrain on our train split.
+- [x] Run the released MIT weights zero-shot on the benchmark, then retrain on our train split.
 - **Verified when** its average precision at 0.05% sits next to stage 1 in `runs/report.md`. Port it to the extension only if it beats stage 1 by more than the spread across benchmarks.
+
+### Result (done, not ported, 2026-11-20)
+
+SpecularNet does not beat stage 1 on PhreshPhish, so it stays out of the extension. The released weights carry no signal on PhreshPhish. Retrained on our train split, the model reaches about half of stage 1's average precision. Unless a line says otherwise, the numbers come from `runs/report.md` at the 0.05% base rate, as the mean over 586 benchmarks with a 95% bootstrap interval.
+
+| Run | AP | TPR at test FPR 1e-3 |
+| --- | --- | --- |
+| `url` | 0.2997 [0.2946, 0.3049] | 0.5044 [0.4984, 0.5104] |
+| `url_html` | 0.3327 [0.3273, 0.3381] | 0.4856 [0.4797, 0.4917] |
+| `specularnet_zs` (released weights) | 0.0007 [0.0006, 0.0007] | 0.0000 |
+| `specularnet` (retrained) | 0.1721 [0.1679, 0.1764] | 0.3565 [0.3509, 0.3623] |
+
+- **The port decision is no.** On the same 586 lists, `specularnet` has a lower AP than `url_html` by 0.161 on average. It is higher on 2 lists, by at most 0.022. The spread of `url_html` AP across those lists is a standard deviation of 0.067, with a range of 0.143 to 0.534. The paired comparison comes from a scratch script over `scripts/evaluate.py`'s functions.
+- **The port matches upstream.** `antiphish/specularnet.py` ports DomTreeAutoencoderWithDomain from `stlssg/SpecularNet` at 31ae3ba (MIT) to plain torch and torch_geometric. `antiphish/domgraph.py` builds the DOM tree with BeautifulSoup `html.parser`, pinned to upstream's 4.12.3. We ran upstream's own preprocessing and model in its pinned env on its 20 Phishpedia samples and on 500 random val pages. All 520 trees match ours node for node. Upstream's npz files through our model give reconstruction errors within 4.3e-4, which is 3.5e-5 relative, and P(benign) within 1.6e-5. The phish score agrees within 1.3e-5 on every page. With beautifulsoup4 4.15.0, 7 of the 500 trees differed.
+- **Node order within a level moves a few errors.** Upstream sorts nodes by level with an unstable argsort. On 310 of 499 val pages, the top-k cut falls in a run of tied scores, so the order decides which tied node is kept. Five random shuffles within levels moved the error by more than 1e-4 on 8 pages, all of them tied, by up to 0.060. The phish score moved by at most 1.3e-5.
+- **The released weights learned a domain artifact.** In the 10 released Phishpedia benign samples, `info.txt` holds a bare registered domain such as `https://amara.com`, while the phish samples hold full URLs. On PhreshPhish hosts, the released model scores 82% of val benign pages above 0.5, and its val ROC AUC is 0.44. A val diagnostic that feeds the registered domain instead of the host lifts the val ROC AUC to 0.77 and cuts benign pages above 0.5 to 9%. A fixed domain gives 0.70. This diagnostic was not run on test. 1.2% of `benign.txt` pages score exactly 1.0, so the threshold at test FPR 1e-3 is 1.0 and flags no page.
+- **Retraining kept epoch 1.** The run used upstream's recipe with seed 2025: batch 8, Adam at lr 1e-3, the cosine schedule stepped per epoch, and early stopping on val loss with patience 3. Train loss fell from 1.21 to 0.04 by epoch 3. Val loss was lowest after epoch 1 at 1.975 and reached 3.01 at epoch 3, so the run stopped after epoch 4 and kept epoch 1. tau is 0.4007, the val error quantile at the val benign fraction of 0.767. Test ROC AUC is 0.947, against 0.992 for `url_html`.
+- **It misses the phish that stage 1 catches best.** On the `other` slice, `specularnet` catches 7.8% of phish at test FPR 1e-3, against 65.7% for `url_html`. On `unseen-brand` it catches 27.4%, against 38.2%.
+- **Every row got a model score.** No val or test domain lacked a character with a Word2Vec vector, and no graph ran out of GPU memory, so no row got the 0.5 fallback. The largest graph has 415,569 nodes. Nodes per page have a median of 1,306 and a p99 of 20,069 over train and test.
+- **Cost.** Extraction took a mean of 45 ms per page on the 500 val pages, with a median of 21 ms. Over the full shards it took 26 to 41 ms per page per worker, about 47 minutes in all. The GPU scored 844 graphs per second in batches of 64, and the zero-shot run took 231 s for all val and test rows. A training epoch took 685 to 747 s. From the 500 val pages we had projected 7 minutes, under the 45-minute stop rule.
+- **Deviations from upstream.** The domain is the page host as `antiphish/views.py` computes it, not `urlparse(url).netloc`. A page with no `<html>` element gets a synthetic html root, and pages with 10 or fewer edges stay in. Upstream drops both. Pages with 10 or fewer edges are 4,465 of 76,800 test phish (5.8%) and 92 of 91,260 test benign pages. None of the 500 val pages lacked an `<html>` element. The tree walk is iterative, so deep pages do not hit the recursion limit. Retraining picks the epoch and tau on our temporal val, where upstream used a random 20% split. Equivalence-preserving rewrites replace the edge masks with `torch.isin` and the Python tree loops with tensor operations.
 
 ## U4. Live capture
 
