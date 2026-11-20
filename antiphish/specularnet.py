@@ -69,8 +69,9 @@ def to_data(row: dict, vocab: Vocab) -> Data | None:
     """A DomGraph row in upstream's tensor layout, or None when its domain has no character with a vector.
 
     Nodes are sorted deepest level first, and within a level in reverse preorder (upstream reverses an unstable
-    argsort, so its order within a level is arbitrary). The domain dummy node, all -1, comes last and is the root.
-    edge_index is [child; parent], one edge per node, the html root's edge pointing to the dummy.
+    argsort, so its order within a level is arbitrary). When TopK scores tie at the pooling cutoff, the order decides
+    which tied node is kept, so a page can differ slightly from upstream there. The domain dummy node, all -1, comes
+    last and is the root. edge_index is [child; parent], one edge per node, the html root's edge pointing to the dummy.
     """
     domain = vocab.domain(row["domain"])
     if not len(domain):

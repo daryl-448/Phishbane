@@ -43,7 +43,7 @@ BATCH = 8
 LR = 1e-3
 MAX_EPOCHS = 20
 PATIENCE = 3
-SCORE_GRAPHS, SCORE_NODES = 64, 250_000  # inference batch limits; per-graph outputs do not depend on the batch
+SCORE_GRAPHS, SCORE_NODES = 64, 250_000  # inference batch limits; the batch can change only which tied nodes TopK keeps
 
 
 class GraphRows:
