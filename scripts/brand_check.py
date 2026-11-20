@@ -12,6 +12,7 @@ refuses to load the model unless the network is down:
 """
 
 import argparse
+import hashlib
 import os
 import socket
 import statistics
@@ -23,7 +24,7 @@ import polars as pl
 
 from antiphish.brands import Matcher
 from antiphish.splits import split_val
-from antiphish.verifier import VERSION, Verifier
+from antiphish.verifier import TEXT_CHARS, VERSION, Verifier
 
 ROOT = Path(__file__).resolve().parent.parent
 BRANDS = ROOT / "data" / "brands"
@@ -42,7 +43,12 @@ def cache_path(device: str) -> Path:
     return OUT / f"verifier-{device}-{VERSION}.parquet"
 
 
-CACHE_SCHEMA = {"sha256": pl.String, "brand": pl.String, "p": pl.Float64, "ms": pl.Float32}
+CACHE_SCHEMA = {"sha256": pl.String, "brand": pl.String, "inputs": pl.String, "p": pl.Float64, "ms": pl.Float32}
+
+
+def inputs_digest(title: str, text: str, name: str, description: str) -> str:
+    """Fingerprint of what the verifier reads, so a changed page text or brand description is never served from the cache."""
+    return hashlib.sha256("\x1f".join((title, text[:TEXT_CHARS], name, description)).encode()).hexdigest()[:16]
 
 
 def config_path(split: str, cap: int | None, max_rank: int | None) -> Path:
@@ -88,7 +94,8 @@ def verify(pending: pl.DataFrame, cache: pl.DataFrame, device: str) -> pl.DataFr
         for i, r in enumerate(pending.sort("brand").iter_rows(named=True), 1):
             t0 = time.perf_counter()
             p = v.p_brand(r["title"], r["text"], r["name"], r["description"])
-            done.append({"sha256": r["sha256"], "brand": r["brand"], "p": p, "ms": (time.perf_counter() - t0) * 1000})
+            done.append({"sha256": r["sha256"], "brand": r["brand"], "inputs": r["inputs"], "p": p,
+                         "ms": (time.perf_counter() - t0) * 1000})
             if i % FLUSH_CALLS == 0 or i == pending.height:
                 cache = pl.concat([cache, pl.DataFrame(done, schema=CACHE_SCHEMA)])
                 write_atomic(cache, cache_path(device))
@@ -125,16 +132,20 @@ def main(argv: list[str] | None = None) -> None:
 
     path = cache_path(args.device)
     cache = pl.read_parquet(path) if path.exists() else pl.DataFrame(schema=CACHE_SCHEMA)
-    wanted = pl.concat([c.select("sha256", "brand") for c in claims.values()]).drop_nulls().unique()
-    pending = (wanted.join(cache, on=["sha256", "brand"], how="anti")
-               .join(pages.select("sha256", "title", "text"), on="sha256")
-               .join(table.select("brand", "name", "description"), on="brand"))
+    wanted = (pl.concat([c.select("sha256", "brand") for c in claims.values()]).drop_nulls().unique()
+              .join(pages.select("sha256", "title", "text"), on="sha256")
+              .join(table.select("brand", "name", "description"), on="brand"))
+    digests = [inputs_digest(*r) for r in wanted.select("title", "text", "name", "description").iter_rows()]
+    wanted = wanted.with_columns(inputs=pl.Series(digests, dtype=pl.String))
+    pending = wanted.join(cache, on=["sha256", "brand", "inputs"], how="anti")
     print(f"{wanted.height} (page, brand) pairs, {pending.height} not in the cache", flush=True)
     if pending.height:
         cache = verify(pending, cache, args.device)
 
     for (cap, max_rank), c in claims.items():
-        out = c.join(cache.select("sha256", "brand", "p"), on=["sha256", "brand"], how="left")
+        p = wanted.select("sha256", "brand", "inputs").join(cache.select("sha256", "brand", "inputs", "p"),
+                                                            on=["sha256", "brand", "inputs"])
+        out = c.join(p.select("sha256", "brand", "p").unique(["sha256", "brand"]), on=["sha256", "brand"], how="left")
         assert out.height == pages.height and out.filter(pl.col("brand").is_not_null() & pl.col("p").is_null()).is_empty()
         write_atomic(out.select("sha256", "brand", "score", "legit", "owned", "p"), config_path(args.split, cap, max_rank))
     print(f"model calls: {pending.height}; wrote {len(claims)} files of {pages.height} rows; "
