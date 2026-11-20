@@ -93,11 +93,12 @@ def dom_tree(html: str, known: Mapping[str, int]) -> tuple[list[int], list[int]]
 
 
 def graph_view(page: dict) -> dict:
+    """Arrays rather than lists, so a writer buffering thousands of rows holds 6 bytes per node, not 72."""
     tokens, parents = dom_tree(page["html"] or "", known_names())
     return {
         "sha256": page["sha256"],
         "y": _LABELS[page["label"]],
         "domain": url_host(page_url(page["url"])).replace("_", "-"),
-        "tokens": tokens,
-        "parents": parents,
+        "tokens": np.array(tokens, dtype=np.uint16),
+        "parents": np.array(parents, dtype=np.int32),
     }
