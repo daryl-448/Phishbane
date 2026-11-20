@@ -35,7 +35,9 @@ The prototype lives in `prototypes/brand-id/` and is not committed. `run_all.sh`
 | LFM2-VL-450M on screenshot and title | 37% | 1% (2/150) | 12.5 s | ONNX | LFM Open License v1.0 |
 | Alias match and LFM2-350M agree | 39% | 0% (0/150) | alias plus LFM2 on alias hits | | |
 
-- **Decision.** Stage 2 uses strict alias matching. LFM2-350M confirms each alias hit, and the flag needs both to agree. SmolLM2-360M (Apache-2.0) is the fallback if the LFM license blocks a release: it scores 34% with 0/150 benign flagged.
+- **Decision, revised 2026-11-20.** Stage 2 uses strict alias matching. A MediaPipe Decision Maker 2-way `ChoiceQuestion` on EmbeddingGemma 2 Text 270M confirms each alias hit: "{brand}" against "a different company or the site's own business", with `normalize_prior=True` and threshold 0.5. On the 300 pages it keeps all 67 right-brand alias hits (45%) and flags 0 of 150 benign pages. It costs 217 ms median on 4 CPU cores and 35 ms on WebGPU over Vulkan. It replaces LFM2-350M, which kept 59 hits (39%) at 983 ms. The model and SDK are Apache-2.0, and the same `.litertlm` file loads in Python and in `@mediapipe/tasks-decision`. `prototypes/brand-id/run_dm.sh` reproduces it.
+- **Intent questions are not a gate.** Decision Maker boolean questions such as "asks for a password" or "asks for a recovery phrase" pass 11% of phish at 0.5. Their probabilities shrink as the page text grows, so no single threshold works. They may become features in U5.
+- **The 0 of 150 rests on 8 pages.** Alias matching flags only 8 benign pages in the sample, and the verifier rejected all 8. U2 measures the verifier on all 90,262 benign pages, with the threshold fixed on `val`, on the delegate the extension uses. CPU and GPU delegates disagree on 4 of 148 verifier decisions.
 - **The snapshot sets the ceiling.** All 11 configurations together name the right brand on 73 of 150 phish. 31 phish have under 20 characters of title and text.
 - **Screenshot VLMs are not settled.** Offline rendering strips CDN CSS and images from benign pages, but most phish kits inline their CSS. Retest the VLMs on live screenshots from U4.
 - **Many PhreshPhish phish are not credential pages.** Requiring a password input cuts every candidate to about 11% TPR. The contact sheet shows fake "Ledger Start" and "BlockFi login" guide pages and pages that link onward. So the brand check must not require a password field on PhreshPhish.
@@ -44,7 +46,7 @@ The prototype lives in `prototypes/brand-id/` and is not committed. `run_all.sh`
 ## U2. Brand-domain check on PhreshPhish
 
 - [ ] A brand table built from Wikidata: names, aliases, and legitimate registered domains. Build it with a script that can be rerun.
-- [ ] Alias matching plus LFM2-350M agreement, from U1. No password-field gate, because U1 showed it removes most PhreshPhish phish.
+- [ ] Alias matching plus the Decision Maker verifier, from U1. No password-field gate, because U1 showed it removes most PhreshPhish phish.
 - [ ] A cascade that writes `runs/cascade/scores-{val,test}.parquet`. `scripts/evaluate.py` then compares it with stage 1 unchanged.
 - [ ] An error breakdown: missing domain variants (KnowPhish's main false-positive cause) and missed brands (its main false-negative cause).
 - **Verified when** the cascade is evaluated against `url_html` at the 0.05% and 0.1% base rates, by phish caught at the same test FPR, overall and on the `unseen-brand` slice. This is the static part of the research question.
@@ -68,8 +70,9 @@ The prototype lives in `prototypes/brand-id/` and is not committed. `run_all.sh`
 
 ## U6. Extension
 
-- [ ] An MV3 extension: a content script injects `instrument.js`, stage 1 runs as exported linear weights in JavaScript, and the chosen brand model runs on ONNX Runtime Web.
-- **Verified when** the extension reproduces the offline scores on 100 saved pages, and its per-navigation latency is measured in Chrome.
+- [ ] An MV3 extension: a content script injects `instrument.js`, stage 1 runs as exported linear weights in JavaScript, and the brand verifier runs on `@mediapipe/tasks-decision` over WebGPU. Check that WebGPU is available in the extension context.
+- [ ] Prove that no page data leaves the device. `libmediapipe.so` contains clearcut usage-logging strings and the `https://play.googleapis.com/log` endpoint. Bundle the WASM and the model in the extension, set `connect-src 'self'` in the extension CSP, and capture the extension's network traffic during a test run.
+- **Verified when** the extension reproduces the offline scores on 100 saved pages, its per-navigation latency is measured in Chrome, and the traffic capture shows no request leaving the device.
 
 ## Open decisions for the operator
 
