@@ -1,6 +1,6 @@
 # Related work for stage 2
 
-This doc explains five phishing detectors that the stage 2 design in [DESIGN.md](DESIGN.md) borrows from, and the PhreshPhish baselines that our numbers will sit next to. For each paper it asks one question. What part could run inside a browser extension, on the user's machine, and could we measure it on PhreshPhish?
+This doc explains six phishing detectors that the design in [DESIGN.md](DESIGN.md) borrows from, and the PhreshPhish baselines that our numbers will sit next to. For each paper it asks one question. What part could run inside a browser extension, on the user's machine, and could we measure it on PhreshPhish?
 
 ## How to read the labels
 
@@ -19,6 +19,7 @@ Papers that report results on a 50% phish base rate cannot be compared directly 
 - PhishLLM. The paper's title is "Less Defined Knowledge and More True Alarms: Reference-based Phishing Detection without a Pre-defined Reference List", USENIX Security 2024. PhishLLM is the system name, not the title. `[S]` The official repository is now called PhishVLM and uses a different model from the paper. `[S]`
 - PhishAgent. The venue is AAAI 2025, as an oral paper, and an arXiv version also exists. `[S]`
 - SpecularNet. This is an arXiv preprint posted 2 March 2026. I found no peer-reviewed venue. `[S]`
+- PHISHGRAPH. The paper is a full paper at IEEE NOMS 2026. The PDF's footer and its DOI name the venue. `[S]`
 - PhishTrace. The paper is "PhishTrace: Characterizing Phishing Websites from Dynamic Features" by Ridwan Arefin Islam (McGill University) and Mohammad Mannan (Concordia University). APWG lists it as an accepted eCrime 2026 paper, scheduled for 3 November 2026. This matches the brief. `[S]` The full PDF is on Mohammad Mannan's publications page. It names no code release. `[S]` A different project with the same name exists. That project is the GitHub repository `shangshang0/phishtrace`, which describes an ICCS 2026 paper about interaction trace graphs from a Playwright crawler. That project is not the eCrime paper. `[S]`
 - PhreshPhish. The paper is arXiv 2507.10854. The version I read is v2, dated 11 February 2026. `[S]`
 
@@ -225,6 +226,44 @@ Yes in principle. Nothing leaves the machine. `[S]` Two things need work. `[I]`
 - On a new 2026 set of 3,000 Cloudflare-ranked benign sites and 3,000 Phishing.Database phish, it scored 81.25% accuracy and 81.22% F1. `[S]`
 - Under SpacePhish HTML attacks, accuracy on the δphish set fell from 90.82% to 83.67% for the simple attack and to 73.47% for the advanced attack. `[S]`
 
+## PHISHGRAPH (NOMS 2026)
+
+Lucas Torrealba Aravena, Pedro Casas, Tailai Song, Javier Bustos-Jiménez, Ivana Bachmann. "PHISHGRAPH – When HTML Graph Simplicity Outsmarts Deep and Reference-Based Phishing Detectors." IEEE NOMS 2026, DOI 10.1109/NOMS69089.2026.11668365. `[S]` Two of the authors, Casas and Song, also wrote SpecularNet. `[S]`
+
+PHISHGRAPH computes hand-built statistics from a page's HTML and classifies them with shallow models. It uses no graph neural network, no screenshot, and no external call. `[S]`
+
+**What goes in and what comes out.**
+
+- The input is the HTML and the page URL. The output is one phishing decision per page. It names no brand. `[S]`
+- DOM graph features. The DOM is a tree of elements. The features are node, leaf, depth, and out-degree statistics, four entropies (over nodes per level, out-degrees, leaf depths, and tags), and the presence and count of elements such as `<link>`, `<meta>`, `<script>`, `<iframe>`, and `<form>`. `[S]`
+- Link graph features. Every `<a>` link is put in one of six classes: same page, same server, same domain, JavaScript, a domain in a top-100,000 list, or another domain. The page is the centre of a star graph whose edge weights count the links per class. The features are statistics and entropies of those weights. `[S]`
+- Hyperlink statistical features. These are the share of links per class, including non-navigable and malformed links. `[S]`
+- The paper counts 56 features, and Boruta selection keeps 40. `[S]` The released `phishgraph.py` computes 150 by our reading, because it repeats 19 DOM statistics over the full tree, the head, the body, and two compressed variants. `[S]`
+
+**Reported results.**
+
+- Five-fold cross-validation on the 2021 Phishpedia dataset (29,951 benign Alexa pages and 29,496 OpenPhish phish) gives 99.08% accuracy for Random Forest, 99.06% for XGBoost, and 98.40% for CatBoost on all features. `[S]`
+- Logistic regression on the same features reaches 92.23% accuracy. `[S]` The features need a nonlinear model. `[I]`
+- Trained on that dataset and tested on the KnowPhish dataset of 5,000 benign and 5,000 phish pages, CatBoost reaches 94.29% accuracy, 95.33% precision, and 93.14% recall. `[S]` Those numbers imply about 228 false positives in 5,000 benign pages, a 4.6% FPR. `[I]`
+- In the same table, graph networks trained the same way reach 84% to 88% accuracy. `[S]` SpecularNet is not in the table. `[S]`
+- SHAP ranks the share of links to the same domain and to the same server first, then the spread of link-class weights, then the entropy of links to top domains. `[S]`
+- The paper reports about 0.1 s per page end to end. `[S]`
+- The authors name three limits: pages that clone a legitimate site's HTML, attackers who know the features, and drift over time. `[S]`
+
+**What is released.**
+
+- Code is at [`niclabs/PHISHGRAPH-NOMS2026`](https://github.com/niclabs/PHISHGRAPH-NOMS2026) under the MIT license. `[S]`
+- The repository holds the feature code, a pickled CatBoost model, and a top-100,000 domain list. It holds no dataset. `[S]`
+- The code parses with BeautifulSoup and `html5lib` and builds the graphs with `networkx`. `[S]`
+
+**Can it run on-device?**
+
+Yes. The features are counts over the DOM and over link targets, a tree model evaluates in plain JavaScript, and the domain list is a local file. `[I]`
+
+**What we took from it.**
+
+The paper's own comparison says that simple structure features with a nonlinear model beat a graph network, which matches what we measured for SpecularNet. `[I]` U3 in [PLAN.md](PLAN.md) records which PHISHGRAPH ideas helped on PhreshPhish and which did not.
+
 ## PhishTrace (APWG eCrime 2026)
 
 Ridwan Arefin Islam, Mohammad Mannan. "PhishTrace: Characterizing Phishing Websites from Dynamic Features." APWG eCrime 2026. [PDF on the author's page](https://users.encs.concordia.ca/home/m/mmannan/publications/PhishTrace-eCrime2026.pdf), 8 pages. Everything below comes from that PDF unless labelled `[I]`.
@@ -275,6 +314,7 @@ The table maps each method to the stage it informs, and says what PhreshPhish ca
 | PhishLLM CRP transition | Live monitoring | No. It clicks on a live page. `[S]` | A live crawl. |
 | PhishAgent text brand extractor and offline retriever | Brand-domain check | Partly. The text path runs on HTML. The image extractor and the recheck need screenshots. `[S]` | The KnowPhish BKB, a trained retriever (neither released), screenshots, and search access. `[S]` |
 | SpecularNet | Stage 2 DOM graph | Yes, fully. It needs only the domain and HTML. Released weights allow a zero-shot run. Retraining on our train split is the fairer test. `[I]` | None. |
+| PHISHGRAPH | Stage 1 structure features | Yes, fully. It needs only the URL and HTML. `[I]` | A top-domain list for two of the link classes. `[S]` |
 | PhishTrace | Stage 2 live monitoring | No. `[S]` for the paper's method, `[I]` for PhreshPhish. | Pages loaded live, from a fresh feed, with DOM-mutation and API-call logging over time. Benign pages are needed too, because forced execution causes false positives on legitimate sites. `[S]` |
 
 Two caveats apply to the brand-domain check on PhreshPhish. `[I]`
@@ -299,7 +339,7 @@ The reasons follow.
 - It targets false positives, which dominate at the 0.05% to 1% base rates. `[I]` The design flags only on a brand-and-domain contradiction. KnowPhish's CRP-gated text-only variant held 98.35% precision on TR-OP. `[S]` That number is at a 50% base rate and used GPT-3.5, so it is an upper bound to verify, not a prediction. `[I]`
 - The likely failure mode is already documented. Missing domain variants caused 43.30% of KnowPhish's false positives, and missed brands caused 53.84% of its false negatives. `[S]` Measure those two error types first, before adding a local LLM. `[I]`
 
-SpecularNet comes second. Its code and weights are MIT-licensed, and it needs only the domain and HTML, so it is cheap to evaluate on PhreshPhish. Run it as an offline comparison point. It is also another static URL-and-HTML classifier, so it overlaps with stage 1 more than it adds a new signal. `[I]` It is worth porting to the browser only if it shows clear gains over stage 1 at low base rates on our benchmarks. `[I]`
+SpecularNet comes second. Its code and weights are MIT-licensed, and it needs only the domain and HTML, so it is cheap to evaluate on PhreshPhish. Run it as an offline comparison point. It is also another static URL-and-HTML classifier, so it overlaps with stage 1 more than it adds a new signal. `[I]` It is worth porting to the browser only if it shows clear gains over stage 1 at low base rates on our benchmarks. `[I]` It did not. U3 in [PLAN.md](PLAN.md) records the result and what replaced it.
 
 Live monitoring after PhishTrace is the stage most specific to the event-driven design. It needs a crawler and a fresh feed before it can be measured, so it should follow the brand check. `[I]`
 
@@ -320,6 +360,8 @@ Live monitoring after PhishTrace is the stage most specific to the event-driven 
 - SpecularNet paper: <https://arxiv.org/pdf/2603.01874>
 - SpecularNet repository: <https://github.com/stlssg/SpecularNet>
 - SpecularNet 2026 dataset: <https://huggingface.co/datasets/stlssg/Additional_Dataset_SpecularNet>
+- PHISHGRAPH paper: <https://doi.org/10.1109/NOMS69089.2026.11668365>
+- PHISHGRAPH repository: <https://github.com/niclabs/PHISHGRAPH-NOMS2026>
 - eCrime 2026 accepted papers, with the PhishTrace abstract: <https://apwg.org/ecrime-2026-lisboa-accepted-peer-reviewed-submissions>
 - eCrime 2026 event page: <https://antiphishing.org/events/ecrime2026>
 - Unrelated project with the same name, ICCS 2026: <https://github.com/shangshang0/phishtrace>
