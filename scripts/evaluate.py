@@ -22,6 +22,7 @@ VAL_FPRS = (1e-2, 1e-3)
 TEST_FPRS = (1e-3, 1e-4)
 RECALL = 0.90
 BOOTSTRAP = 10_000
+PAIRED_BOOTSTRAP = 2_000
 
 
 def threshold_at_fpr(benign: np.ndarray, fpr: float) -> float:
@@ -57,6 +58,52 @@ def summarize(values: list[float], rng: np.random.Generator) -> dict:
     return out | {"mean": v.mean(), "ci95": [lo, hi], "std": v.std(), "min": v.min(), "max": v.max()}
 
 
+def paired_differences(scores: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]], ref: str, rate: str) -> dict:
+    """Each run minus ref, with a 95% interval from PAIRED_BOOTSTRAP paired bootstrap replicates.
+
+    scores maps a run to its benign.txt scores, its phish.txt scores, and a lists-by-pages matrix of the phish lists at
+    base rate `rate`, with rows in the same order for every run. A replicate draws benign pages, phish pages and lists
+    with replacement, the same draws for every run. TPR at each test FPR is on phish.txt, with the threshold set on the
+    run's own resampled benign scores by threshold_at_fpr. AP is the mean over the drawn lists. For each phish page it
+    counts the list's phish and benign pages scored at or above it, which handles ties the way threshold_free does.
+    """
+    prepared = {}
+    for name, (benign, phish, lists) in scores.items():
+        order = np.argsort(benign)
+        phish_at_or_above = (lists[:, None, :] >= lists[:, :, None]).sum(axis=2)
+        prepared[name] = (benign[order], order, phish, lists, phish_at_or_above)
+
+    def stats(name: str, w_benign: np.ndarray, w_phish: np.ndarray, w_lists: np.ndarray) -> np.ndarray:
+        """TPR at each test FPR, then AP, with each benign page, phish page and list counted as often as its weight."""
+        benign_sorted, order, phish, lists, phish_at_or_above = prepared[name]
+        benign = np.repeat(benign_sorted, w_benign[order])
+        tprs = [w_phish @ (phish > threshold_at_fpr(benign, fpr)) / len(phish) for fpr in TEST_FPRS]
+        benign_at_or_above = len(benign) - np.searchsorted(benign, lists, side="left")
+        ap = w_lists @ (phish_at_or_above / (phish_at_or_above + benign_at_or_above)).mean(axis=1) / len(lists)
+        return np.array([*tprs, ap])
+
+    sizes = [len(a) for a in scores[ref]]
+    point = {name: stats(name, *(np.ones(n, dtype=int) for n in sizes)) for name in scores}
+    replicates = {name: np.empty((PAIRED_BOOTSTRAP, len(TEST_FPRS) + 1)) for name in scores}
+    rng = np.random.default_rng(0)
+    for i in range(PAIRED_BOOTSTRAP):
+        weights = [np.bincount(rng.integers(0, n, n), minlength=n) for n in sizes]
+        for name in scores:
+            replicates[name][i] = stats(name, *weights)
+
+    keys = [f"tpr@test{fpr:g}" for fpr in TEST_FPRS] + [f"ap@{rate}"]
+    out = {}
+    for name in scores:
+        if name == ref:
+            continue
+        diff = point[name] - point[ref]
+        lo, hi = np.percentile(replicates[name] - replicates[ref], [2.5, 97.5], axis=0)
+        out[name] = {"ref": ref, "replicates": PAIRED_BOOTSTRAP} | {
+            k: {"diff": diff[j], "ci95": [lo[j], hi[j]]} for j, k in enumerate(keys)
+        }
+    return out
+
+
 def json_safe(x):
     """NaN and infinity become null; strict JSON parsers reject bare NaN tokens."""
     if isinstance(x, dict):
@@ -88,12 +135,16 @@ def lookup(scores: dict[str, float], shas: list[str]) -> np.ndarray:
     return np.array([scores[s] for s in shas])
 
 
+def read_test_scores(run: Path) -> dict[str, float]:
+    return dict(pl.read_parquet(run / "scores-test.parquet").select("sha256", "score").iter_rows())
+
+
 def evaluate_run(run: Path, labels: pl.DataFrame, val_ids: pl.DataFrame, seen_brands, benign, benchmarks) -> dict:
     val_scores = pl.read_parquet(run / "scores-val.parquet")
     if val_scores["sha256"].n_unique() != val_scores.height or set(val_scores["sha256"]) != set(val_ids["sha256"]):
         sys.exit(f"{run}: scores-val.parquet must hold exactly one score per row of the current val split")
     val = val_scores.join(labels, on="sha256", how="left")
-    test = dict(pl.read_parquet(run / "scores-test.parquet").select("sha256", "score").iter_rows())
+    test = read_test_scores(run)
     wanted = set(benign).union(*(shas for lists in benchmarks.values() for shas in lists))
     missing = len(wanted - test.keys())
     if missing:
@@ -196,6 +247,26 @@ def markdown(reports: list[dict]) -> str:
             b = r["base_rates"][rate]
             lines.append("| " + " | ".join([rate, r["run"]] + [cell(b[f"{m}@test{f}"]) for f in tfprs for m in ("tpr", "precision")]) + " |")
 
+    paired = [r for r in reports if "paired" in r]
+    if paired:
+        ref, n, low = paired[0]["paired"]["ref"], paired[0]["paired"]["replicates"], next(iter(reports[0]["base_rates"]))
+        keys = [f"tpr@test{f}" for f in tfprs] + [f"ap@{low}"]
+        head = ["run"] + [f"TPR@test {f}" for f in tfprs] + [f"AP@{low}"]
+        lines += [
+            "",
+            f"## Paired difference to {ref}",
+            "",
+            f"Run minus {ref}, with a 95% interval from {n:,} paired bootstrap replicates that resample benign.txt along "
+            f"with the full benchmark's phish pages (TPR) or the {low} lists (AP), so each run's threshold moves with the "
+            "few benign pages that set it and the intervals are wider than the ones above, which hold benign.txt fixed.",
+            "",
+            "| " + " | ".join(head) + " |",
+            "|" + " --- |" * len(head),
+        ]
+        for r in paired:
+            d = r["paired"]
+            lines.append("| " + " | ".join([r["run"]] + [f"{d[k]['diff']:+.4f} [{d[k]['ci95'][0]:+.4f}, {d[k]['ci95'][1]:+.4f}]" for k in keys]) + " |")
+
     lines += ["", "## Threshold transfer", "", "| run | val FPR target | val benign | val FPR | test FPR on benign.txt |"]
     lines.append("| --- | --- | --- | --- | --- |")
     for r in reports:
@@ -225,7 +296,10 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--features", type=Path, default=ROOT / "data" / "features")
     ap.add_argument("--benchmark", type=Path, default=ROOT / "data" / "raw" / "benchmark")
     ap.add_argument("--out", type=Path, default=ROOT / "runs" / "report.md")
+    ap.add_argument("--ref", help="folder name of one of the runs; adds each other run's paired difference to it")
     args = ap.parse_args(argv)
+    if args.ref is not None and args.ref not in [run.name for run in args.runs]:
+        ap.error(f"--ref {args.ref} names none of the runs")
 
     columns = ["sha256", "y", "target"]
     train = pl.read_parquet(args.features / "train-*.parquet", columns=[*columns, "date"])
@@ -235,11 +309,20 @@ def main(argv: list[str] | None = None) -> None:
     seen_brands = set(train.filter(pl.col("y") == 1)["target"].drop_nulls().to_list()) - {"other"}
     benign, benchmarks = read_list(args.benchmark / "benign.txt"), load_benchmarks(args.benchmark)
 
-    reports = []
-    for run in args.runs:
-        report = json_safe(evaluate_run(run, labels, val_ids, seen_brands, benign, benchmarks))
+    reports = [json_safe(evaluate_run(run, labels, val_ids, seen_brands, benign, benchmarks)) for run in args.runs]
+    if args.ref is not None:
+        low = next(iter(benchmarks))
+        scores = {}
+        for run in args.runs:
+            test = read_test_scores(run)
+            lists = np.array([lookup(test, shas) for shas in benchmarks[low]])
+            scores[run.name] = (lookup(test, benign), lookup(test, benchmarks["full"][0]), lists)
+        paired = paired_differences(scores, args.ref, low)
+        for report in reports:
+            if report["run"] in paired:
+                report["paired"] = json_safe(paired[report["run"]])
+    for run, report in zip(args.runs, reports):
         (run / "report.json").write_text(json.dumps(report, indent=2, allow_nan=False))
-        reports.append(report)
     args.out.write_text(markdown(reports))
     print(args.out.read_text())
 

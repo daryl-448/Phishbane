@@ -1,6 +1,8 @@
 import datetime
 import json
+import shutil
 
+import numpy as np
 import polars as pl
 import pytest
 
@@ -172,3 +174,122 @@ def test_brand_slices_report_tpr_at_test_fpr_thresholds(world, monkeypatch):
     report = (run.parent / "report.md").read_text()
     assert "| run | slice | phish | TPR@0.01 | TPR@0.001 | TPR@test 0.02 | TPR@test 0.001 |" in report
     assert "| run | unseen-brand | 4 | 1.0000 | 0.0000 | 1.0000 | 0.0000 |" in report
+
+
+REPORT_BEFORE_REF = """\
+# Run comparison
+
+Mean over the benchmarks at each base rate, with a 95% bootstrap interval. TPR@x and P@x use the threshold picked at val FPR x. P@R=0.90 is the best precision at recall of at least 0.90.
+
+| base rate | run | AP | AP min-max | P@R=0.90 | TPR@0.01 | P@0.01 | TPR@0.001 | P@0.001 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0.05% | run | 0.7917 [0.7500, 0.8333] | 0.7500-0.8333 | 0.5833 [0.5000, 0.6667] | 0.7500 [0.5000, 1.0000] | 0.4167 [0.3333, 0.5000] | 0.5000 [0.5000, 0.5000] | 0.5000 [0.5000, 0.5000] |
+| full | run | 0.9433 | 0.9433-0.9433 | 0.9000 | 0.9000 | 0.8182 | 0.5000 | 0.8333 |
+
+## At a fixed test FPR
+
+The threshold is set on the scores of benign.txt so that the test FPR is x, the same for every run. Use these columns to compare models. The val-threshold columns above add the noise of picking a threshold on val.
+
+| base rate | run | TPR@test 0.001 | P@test 0.001 | TPR@test 0.0001 | P@test 0.0001 |
+| --- | --- | --- | --- | --- | --- |
+| 0.05% | run | 0.5000 [0.5000, 0.5000] | 1.0000 [1.0000, 1.0000] | 0.5000 [0.5000, 0.5000] | 1.0000 [1.0000, 1.0000] |
+| full | run | 0.5000 | 1.0000 | 0.5000 | 1.0000 |
+
+## Threshold transfer
+
+| run | val FPR target | val benign | val FPR | test FPR on benign.txt |
+| --- | --- | --- | --- | --- |
+| run | 0.01 | 1000 | 0.01000 | 0.02000 |
+| run | 0.001 | 1000 | 0.00100 | 0.01000 |
+
+## Brand slices of the full benchmark phish
+
+TPR@x uses the threshold picked at val FPR x. TPR@test x uses the threshold at test FPR x on benign.txt.
+
+| run | slice | phish | TPR@0.01 | TPR@0.001 | TPR@test 0.001 | TPR@test 0.0001 |
+| --- | --- | --- | --- | --- | --- | --- |
+| run | seen-brand | 4 | 1.0000 | 1.0000 | 1.0000 | 1.0000 |
+| run | unseen-brand | 4 | 1.0000 | 0.0000 | 0.0000 | 0.0000 |
+| run | other | 2 | 0.5000 | 0.5000 | 0.5000 | 0.5000 |
+"""
+
+
+def test_report_without_ref_is_unchanged(world, tmp_path):
+    run, args = world
+    evaluate.main([str(run), *args])
+
+    assert (tmp_path / "report.md").read_text() == REPORT_BEFORE_REF
+    assert "paired" not in json.loads((run / "report.json").read_text())
+
+
+def rescored(run, name, changes):
+    """A copy of run named name, with the test scores in changes replaced."""
+    other = run.parent / name
+    shutil.copytree(run, other)
+    test = pl.read_parquet(other / "scores-test.parquet")
+    test.with_columns(score=pl.col("sha256").replace_strict(changes, default=pl.col("score"))).write_parquet(
+        other / "scores-test.parquet"
+    )
+    return other
+
+
+def test_run_identical_to_ref_differs_by_exactly_zero(world, tmp_path):
+    run, args = world
+    twin = rescored(run, "twin", {})
+    evaluate.main([str(run), str(twin), *args, "--ref", "run"])
+
+    paired = json.loads((twin / "report.json").read_text())["paired"]
+    assert paired["ref"] == "run"
+    assert paired["replicates"] == evaluate.PAIRED_BOOTSTRAP
+    assert {k: v for k, v in paired.items() if k not in ("ref", "replicates")} == {
+        k: {"diff": 0.0, "ci95": [0.0, 0.0]} for k in ("tpr@test0.001", "tpr@test0.0001", "ap@0.05%")
+    }
+    assert "paired" not in json.loads((run / "report.json").read_text())
+    report = (tmp_path / "report.md").read_text()
+    assert "## Paired difference to run" in report
+    assert "| twin | +0.0000 [+0.0000, +0.0000] | +0.0000 [+0.0000, +0.0000] | +0.0000 [+0.0000, +0.0000] |" in report
+
+
+def test_paired_point_difference_is_the_difference_of_the_tables(world):
+    # p4 ties b99 at 999, and p8, p9 tie each other at 995 under b99. Both test thresholds sit at 999, which only
+    # p0-p3 pass: TPR 0.4 against the reference's 0.5. AP on list 0 (p0 1000, p4 999) stays (1 + 2/3) / 2. On list 1
+    # each phish has both phish and b99 at or above it, so AP is 2/3 against the reference's (1 + 2/4) / 2.
+    run, args = world
+    tied = rescored(run, "tied", {"p4": 999.0, "p8": 995.0, "p9": 995.0})
+    evaluate.main([str(run), str(tied), *args, "--ref", "run"])
+
+    reports = {r.name: json.loads((r / "report.json").read_text()) for r in (run, tied)}
+    paired = reports["tied"]["paired"]
+    assert paired["tpr@test0.001"]["diff"] == pytest.approx(-0.1)
+    assert paired["tpr@test0.0001"]["diff"] == pytest.approx(-0.1)
+    assert paired["ap@0.05%"]["diff"] == pytest.approx((2 / 3 - 3 / 4) / 2)
+
+    def table(name, rate, key):
+        return reports[name]["base_rates"][rate][key]["mean"]
+
+    assert paired["tpr@test0.001"]["diff"] == pytest.approx(table("tied", "full", "tpr@test0.001") - table("run", "full", "tpr@test0.001"))
+    assert paired["ap@0.05%"]["diff"] == pytest.approx(table("tied", "0.05%", "ap") - table("run", "0.05%", "ap"))
+
+
+def test_better_ranking_gives_a_positive_difference_and_the_same_result_twice(monkeypatch):
+    monkeypatch.setattr(evaluate, "PAIRED_BOOTSTRAP", 300)
+    rng = np.random.default_rng(1)
+    benign, phish = rng.normal(0, 1, 5000), rng.normal(2.5, 1, 1000)
+    better = phish + 1.0
+    scores = {
+        "ref": (benign, phish, phish[:500].reshape(50, 10)),
+        "better": (benign, better, better[:500].reshape(50, 10)),
+    }
+    first = evaluate.paired_differences(scores, "ref", "0.05%")
+
+    assert first.keys() == {"better"}
+    for key in ("tpr@test0.001", "tpr@test0.0001", "ap@0.05%"):
+        lo, hi = first["better"][key]["ci95"]
+        assert 0 < lo <= first["better"][key]["diff"] <= hi
+    assert evaluate.paired_differences(scores, "ref", "0.05%") == first
+
+
+def test_ref_must_name_a_run(world):
+    run, args = world
+    with pytest.raises(SystemExit):
+        evaluate.main([str(run), *args, "--ref", "nope"])
