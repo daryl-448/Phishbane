@@ -136,3 +136,20 @@ def test_threshold_that_flags_nothing_writes_null_precision(world):
     assert low["precision@0.01"]["mean"] is None
     assert low["precision@0.01"]["n_undefined"] == 2
     assert low["tpr@0.01"]["mean"] == 0.0
+
+
+def test_fixed_test_fpr_thresholds_come_from_test_benign_scores(world, monkeypatch):
+    # Test benign scores are 98 x 0, 990, 999. FPR 0.02 allows 2 benign above the threshold, so the threshold is 0:
+    # b98 and b99 are flagged, and every phish (lowest 500) is flagged. FPR 0.001 allows none, so the threshold is 999
+    # and only the phish at 1000 (p0-p3, p8) are flagged.
+    monkeypatch.setattr(evaluate, "TEST_FPRS", (0.02, 0.001))
+    run, args = world
+    evaluate.main([str(run), *args])
+    full = json.loads((run / "report.json").read_text())["base_rates"]["full"]
+
+    assert full["fpr@test0.02"]["mean"] == pytest.approx(0.02)
+    assert full["tpr@test0.02"]["mean"] == pytest.approx(1.0)
+    assert full["precision@test0.02"]["mean"] == pytest.approx(10 / 12)
+    assert full["fpr@test0.001"]["mean"] == 0.0
+    assert full["tpr@test0.001"]["mean"] == pytest.approx(0.5)
+    assert full["precision@test0.001"]["mean"] == 1.0

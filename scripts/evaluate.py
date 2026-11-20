@@ -1,8 +1,9 @@
 """Compare runs on the PhreshPhish benchmarks.
 
 Reads only runs/<model>/scores-{val,test}.parquet, labels and targets from the feature shards, and the benchmark
-lists. A row is flagged as phish when its score is above a threshold picked on val. Writes runs/<model>/report.json
-for each run and one comparison across runs to runs/report.md.
+lists. A row is flagged as phish when its score is above a threshold. Thresholds picked on val show what a deployed
+model would do. Thresholds picked on the test benign list compare models at the same test FPR, free of val noise.
+Writes runs/<model>/report.json for each run and one comparison across runs to runs/report.md.
 """
 
 import argparse
@@ -18,6 +19,7 @@ from antiphish.splits import split_val
 
 ROOT = Path(__file__).resolve().parent.parent
 VAL_FPRS = (1e-2, 1e-3)
+TEST_FPRS = (1e-3, 1e-4)
 RECALL = 0.90
 BOOTSTRAP = 10_000
 
@@ -100,6 +102,7 @@ def evaluate_run(run: Path, labels: pl.DataFrame, val_ids: pl.DataFrame, seen_br
     val_benign = val.filter(pl.col("y") == 0)["score"].to_numpy()
     thresholds = {fpr: threshold_at_fpr(val_benign, fpr) for fpr in VAL_FPRS}
     benign_scores = lookup(test, benign)
+    test_thresholds = {fpr: threshold_at_fpr(benign_scores, fpr) for fpr in TEST_FPRS}
     rng = np.random.default_rng(0)
 
     by_rate = {}
@@ -110,6 +113,8 @@ def evaluate_run(run: Path, labels: pl.DataFrame, val_ids: pl.DataFrame, seen_br
             row = threshold_free(benign_scores, phish)
             for fpr, t in thresholds.items():
                 row |= {f"{k}@{fpr:g}": v for k, v in at_threshold(benign_scores, phish, t).items()}
+            for fpr, t in test_thresholds.items():
+                row |= {f"{k}@test{fpr:g}": v for k, v in at_threshold(benign_scores, phish, t).items()}
             rows.append(row)
         by_rate[rate] = {"benchmarks": len(lists), "phish_each": len(lists[0])} | {
             k: summarize([r[k] for r in rows], rng) for k in rows[0]
@@ -172,6 +177,23 @@ def markdown(reports: list[dict]) -> str:
             cells = [rate, r["run"], cell(b["ap"]), f"{b['ap']['min']:.4f}-{b['ap']['max']:.4f}", cell(b["p_at_r90"])]
             cells += [cell(b[f"{m}@{f}"]) for f in fprs for m in ("tpr", "precision")]
             lines.append("| " + " | ".join(cells) + " |")
+
+    tfprs = [f"{f:g}" for f in TEST_FPRS]
+    head = ["base rate", "run"] + [f"{m}@test {f}" for f in tfprs for m in ("TPR", "P")]
+    lines += [
+        "",
+        "## At a fixed test FPR",
+        "",
+        "The threshold is set on the scores of benign.txt so that the test FPR is x, the same for every run. Use these "
+        "columns to compare models. The val-threshold columns above add the noise of picking a threshold on val.",
+        "",
+        "| " + " | ".join(head) + " |",
+        "|" + " --- |" * len(head),
+    ]
+    for rate in reports[0]["base_rates"]:
+        for r in reports:
+            b = r["base_rates"][rate]
+            lines.append("| " + " | ".join([rate, r["run"]] + [cell(b[f"{m}@test{f}"]) for f in tfprs for m in ("tpr", "precision")]) + " |")
 
     lines += ["", "## Threshold transfer", "", "| run | val FPR target | val benign | val FPR | test FPR on benign.txt |"]
     lines.append("| --- | --- | --- | --- | --- |")
