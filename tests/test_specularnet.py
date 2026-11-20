@@ -1,7 +1,8 @@
 import numpy as np
 import pytest
+import torch
 
-from antiphish.specularnet import Vocab, to_data
+from antiphish.specularnet import Vocab, phish_score, to_data
 
 DIM = 32
 
@@ -56,3 +57,9 @@ def test_domain_keeps_characters_with_a_vector_and_tries_lowercase(vocab):
 def test_a_domain_with_no_known_character_cannot_be_scored(vocab):
     assert to_data(TREE | {"domain": "xyz"}, vocab) is None
     assert to_data(TREE | {"domain": ""}, vocab) is None
+
+
+def test_phish_score_keeps_confident_phish_apart():
+    errors, logits = torch.tensor([50.0, 60.0], dtype=torch.float64), torch.tensor([-40.0, -50.0], dtype=torch.float64)
+    score = phish_score(errors, logits, tau=0.6)
+    assert score[1] > score[0]

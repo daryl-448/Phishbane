@@ -256,8 +256,9 @@ class SpecularNet(nn.Module):
 
 
 def phish_score(errors: Tensor, logits: Tensor, tau: float, beta: float = BETA) -> Tensor:
-    """1 minus test_overall.py's P(benign): the mean of the MLP's and the error threshold's benign probabilities."""
-    return 1 - (torch.sigmoid(logits) + 1 / (1 + torch.exp(beta * (errors - tau)))) / 2
+    """Minus test_overall.py's P(benign), the mean of the MLP's and the error threshold's benign probabilities.
+    Not 1 - P(benign): near P(benign) = 0 that rounds distinct pages to a tie at 1.0, where low-FPR thresholds sit."""
+    return -(torch.sigmoid(logits) + 1 / (1 + torch.exp(beta * (errors - tau)))) / 2
 
 
 def load_released(path: Path) -> SpecularNet:

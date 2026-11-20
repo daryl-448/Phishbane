@@ -6,7 +6,7 @@ Otherwise the model is retrained from scratch on the loaded train rows minus val
 epochs, early stopping on val loss with patience 3, and the best epoch kept. tau is the val error quantile at the val
 benign fraction, as upstream picks it, and beta is 1 (runs/specularnet).
 
-A page whose domain has no character with a Word2Vec vector cannot run and scores 0.5. A batch that runs out of GPU
+A page whose domain has no character with a Word2Vec vector cannot run and scores -0.5, a P(benign) of 0.5. A batch that runs out of GPU
 memory is retried one graph at a time, and a graph that still does not fit runs on the CPU. A training batch that
 runs out of GPU memory is skipped and counted.
 """
@@ -130,7 +130,7 @@ def predict(predictor: Predictor, rows: GraphRows, vocab: Vocab) -> tuple[np.nda
 
 def scores(rows: GraphRows, errors: np.ndarray, logits: np.ndarray, tau: float) -> pl.DataFrame:
     s = phish_score(torch.from_numpy(errors), torch.from_numpy(logits), tau, BETA).numpy()
-    s = np.where(np.isnan(errors), 0.5, s)
+    s = np.where(np.isnan(errors), -0.5, s)
     assert not np.isnan(s).any()
     return pl.DataFrame({"sha256": rows.sha256, "score": s})
 
@@ -217,6 +217,7 @@ def main() -> None:
                 for shard in train_shards:
                     writer.write_table(read_graphs([shard], keep))
             train = GraphRows(pa.ipc.open_file(pa.memory_map(str(path))).read_all())
+            assert set(train.sha256) == set(train_ids["sha256"]), "data/graphs must cover every train row"
             info["train_rows"] = len(train)
             t0 = time.perf_counter()
             model, fit_info = fit(train, val, vocab, device, run)
