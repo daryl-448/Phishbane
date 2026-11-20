@@ -256,9 +256,9 @@ def markdown(reports: list[dict]) -> str:
             "",
             f"## Paired difference to {ref}",
             "",
-            f"Run minus {ref}, with a 95% interval from {n:,} paired bootstrap replicates that resample benign.txt along "
-            f"with the full benchmark's phish pages (TPR) or the {low} lists (AP), so each run's threshold moves with the "
-            "few benign pages that set it and the intervals are wider than the ones above, which hold benign.txt fixed.",
+            f"Run minus {ref}, with a 95% interval from {n:,} paired bootstrap replicates. Each replicate resamples "
+            f"benign.txt together with the full benchmark's phish pages (TPR) or the {low} lists (AP). The intervals "
+            "above hold benign.txt fixed, so these are wider: a threshold at a low FPR rests on a few benign pages.",
             "",
             "| " + " | ".join(head) + " |",
             "|" + " --- |" * len(head),
