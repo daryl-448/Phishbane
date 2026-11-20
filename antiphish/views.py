@@ -47,7 +47,8 @@ SCHEMA = pa.schema(
 # registered domain of a page on a hosting platform is the tenant, not the platform.
 _extract = tldextract.TLDExtract(suffix_list_urls=(), cache_dir=None, include_psl_private_domains=True)
 _SCHEME = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*:")
-_OPTION = re.compile(r"<(/?)option\b", re.IGNORECASE)
+_OPTION = re.compile(r"<(/?)(option)\b", re.IGNORECASE)
+_X_OPTION = re.compile(r"<(/?)x-(option)\b", re.IGNORECASE)
 _LABELS = {"benign": 0, "phish": 1}
 
 
@@ -60,7 +61,11 @@ def url_host(url: str) -> str:
 
 @lru_cache(maxsize=1 << 16)
 def reg_domain(host: str) -> str:
-    """Registered domain of a host; the host itself for IPs and single-label hosts."""
+    """Registered domain of a host, in punycode; the host itself for IPs and single-label hosts."""
+    try:
+        host = host.encode("idna").decode("ascii")
+    except UnicodeError:
+        pass
     return _extract(host).top_domain_under_public_suffix.lower() or host
 
 
@@ -88,7 +93,8 @@ def _join(domains) -> str:
 
 
 def _squash(s: str, limit: int) -> str:
-    return " ".join(s.split())[:limit]
+    """Collapse whitespace, and undo the <option> rename where it hit raw text such as <title> or <textarea>."""
+    return " ".join(_X_OPTION.sub(r"<\1\2", s).split())[:limit]
 
 
 def static_view(page: dict) -> dict:
@@ -96,15 +102,19 @@ def static_view(page: dict) -> dict:
     host = url_host(url)
     domain = reg_domain(host) if host else ""
     # Lexbor is quadratic in the <option>s of one <select>: a page with 205k options took minutes. No feature reads
-    # options, so they become unknown elements before the parse. Their text stays.
-    tree = LexborHTMLParser(_OPTION.sub(r"<\1x-option", html))
+    # options, so they become unknown elements before the parse. Their text stays. _squash undoes the rename in text.
+    tree = LexborHTMLParser(_OPTION.sub(r"<\1x-\2", html))
 
     base = tree.css_first("base[href]")
     base_domain = link_domain(_href(base), domain) if base else domain
     base_domain = base_domain or domain
 
     forms = tree.css("form")
-    form_domains = [link_domain(f.attributes.get("action") or "", base_domain) for f in forms]
+    # A missing or empty action submits to the document URL, not to <base href>.
+    form_domains = [
+        link_domain(action, base_domain) if (action := (f.attributes.get("action") or "").strip()) else domain
+        for f in forms
+    ]
     inputs = tree.css("input")
     link_domains = [link_domain(_href(a), base_domain) for a in tree.css("a[href]")]
     web_links = [d for d in link_domains if d is not None]

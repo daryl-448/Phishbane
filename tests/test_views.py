@@ -89,3 +89,32 @@ def test_page_with_many_options_parses_quickly():
     assert time.perf_counter() - start < 2
     assert row["n_forms"] == 1
     assert row["text"].startswith("0 1 2 3") and len(row["text"]) == 2000
+
+
+def test_empty_form_action_submits_to_the_document_not_the_base():
+    html = (
+        '<head><base href="https://real-bank.com/"></head><body>'
+        '<form></form><form action=""></form><form action="  "></form><form action="post.php"></form></body>'
+    )
+    row = static_view(page("https://clone.test-site.com/", html))
+
+    assert row["form_actions"] == "test-site.com real-bank.com"
+    assert row["n_external_form_actions"] == 1
+
+
+def test_unicode_and_punycode_hosts_are_the_same_domain():
+    html = '<a href="https://bücher.example.de/x">a</a><form action="https://www.bücher.de/login"></form>'
+    row = static_view(page("https://xn--bcher-kva.de/", html))
+
+    assert row["reg_domain"] == "xn--bcher-kva.de"
+    assert row["form_actions"] == "xn--bcher-kva.de"
+    assert row["n_external_form_actions"] == 0
+    assert row["link_domains"] == "example.de"
+
+
+def test_literal_option_text_in_title_and_textarea_is_kept():
+    html = "<title>Use <OPTION> tags</title><body><textarea>a </option> b</textarea><select><option>x</option></select>"
+    row = static_view(page("https://shop.example.com/", html))
+
+    assert row["title"] == "Use <OPTION> tags"
+    assert row["text"] == "a </option> b x"
