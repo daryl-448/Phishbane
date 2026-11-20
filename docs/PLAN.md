@@ -15,7 +15,7 @@ This plan orders the work toward the research question in [DESIGN.md](DESIGN.md)
 | --- | --- | --- | --- |
 | U0 | Stage-1 static baseline and evaluation (done) | none | none |
 | U1 | Brand recognizer prototype (done) | U0 | U3, U4 |
-| U2 | Brand-domain check on PhreshPhish, as a `Scores` file for the stage 1 plus stage 2 cascade | U1 | U3, U4 |
+| U2 | Brand-domain check on PhreshPhish, as a `Scores` file for the stage 1 plus stage 2 cascade (stopped on val) | U1 | U3, U4 |
 | U3 | SpecularNet DOM graph as an offline comparison | U0 | U1, U2, U4 |
 | U4 | Live capture: an instrumentation script, a crawler, and a daily feed | none | U1, U2, U3 |
 | U5 | Event-driven risk model on captured timelines | U2, U4 | none |
@@ -45,11 +45,22 @@ The prototype lives in `prototypes/brand-id/` and is not committed. `run_all.sh`
 
 ## U2. Brand-domain check on PhreshPhish
 
-- [ ] A brand table built from Wikidata: names, aliases, and legitimate registered domains. Build it with a script that can be rerun.
-- [ ] Alias matching plus the Decision Maker verifier, from U1. No password-field gate, because U1 showed it removes most PhreshPhish phish.
-- [ ] A cascade that writes `runs/cascade/scores-{val,test}.parquet`. `scripts/evaluate.py` then compares it with stage 1 unchanged.
-- [ ] An error breakdown: missing domain variants (KnowPhish's main false-positive cause) and missed brands (its main false-negative cause).
+- [x] A brand table built from Wikidata: names, aliases, and legitimate registered domains. Build it with a script that can be rerun.
+- [x] Alias matching plus the Decision Maker verifier, from U1. No password-field gate, because U1 showed it removes most PhreshPhish phish.
+- [ ] A cascade that writes `runs/cascade/scores-{val,test}.parquet`. `scripts/evaluate.py` then compares it with stage 1 unchanged. Only val scores exist. Selection on val failed, so test scores were never written.
+- [ ] An error breakdown: missing domain variants (KnowPhish's main false-positive cause) and missed brands (its main false-negative cause). Done on val hand samples only.
 - **Verified when** the cascade is evaluated against `url_html` at the 0.05% and 0.1% base rates, by phish caught at the same test FPR, overall and on the `unseen-brand` slice. This is the static part of the research question.
+
+### Result (stopped on val, 2026-11-20)
+
+The brand check does not beat stage 1 on PhreshPhish. Nothing was chosen or measured on test.
+
+- **The table.** `scripts/build_brands.py` seeds from Tranco list `GQ9JK` and reads Wikidata through QLever and WDQS. It writes 170,522 rows. The seed never reads PhreshPhish labels. Of benchmark phish, 48.5% have a target that maps to a row within Tranco rank 10k.
+- **Common words in aliases break U1's matcher.** With zipf as the weak-alias rule, 3,756 of 7,128 val benign pages claim a brand on a domain that is not the brand's. The causes are domain labels ("login", "home"), acronyms ("IN", "WHO"), and countries. `scripts/fit_aliases.py` replaces zipf with counts of each alias on train benign pages. At cap 10 and rank 10k, 1,055 val benign pages still make such a claim, and 668 of 2,168 val phish claim the right brand. Brand names occur in benign titles as often as place names do (microsoft 112, canada 75), so no cap separates the two groups.
+- **The verifier reads the topic, not the role.** At scale it passes pages that are about the brand: Wikipedia articles, resellers, and news. At cap 10 it passes 639 of 1,055 benign claims at 0.5 and 181 at 0.9. U1's 0 of 8 did not hold. We tested three more questions on val: the host added to the context, a 3-way official, about, or unrelated question, and a brand-free sign-in question. None beats `url_html`. The brand-free question separates best, with a claim-level AUC of 0.78. Most of its remaining benign passes are matcher errors such as WA for WhatsApp on wa.gov.
+- **A hard flag rule cannot pay off at this FPR.** `scripts/cascade.py` picks on val ROC AUC up to FPR 1e-2, the rule stage 1 uses. Of 126 configurations, the best scores 0.821, against 0.903 for `url_html`. Each flagged benign page uses one of the 7 val benign pages allowed at FPR 1e-3. When at most 7 benign pages are flagged, every verifier adds at most 3 of the 290 phish claims that stage 1 misses. A perfect verifier on the same claims would reach 0.9525. The allow rule alone is neutral (0.906).
+- **A URL bug reaches stage 1.** `antiphish/views.py` gives scheme-less URLs such as `www.imdb.com/...` an empty host and registered domain. That affects 124 val benign pages, 1,552 test benign pages, and no phish. Stage-1 URL n-grams can learn that a missing scheme means benign, so the U0 numbers may be optimistic.
+- **Open decisions.** Fix the URL bug, then re-extract and retrain stage 1. Decide whether stage 2 should feed a learned risk model in U5 as a feature instead of a hard override. A text-only brand check on PhreshPhish snapshots is not worth more tuning.
 
 ## U3. SpecularNet comparison
 
