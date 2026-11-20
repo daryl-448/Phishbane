@@ -93,3 +93,46 @@ def test_benchmark_row_without_score_fails(world):
 
     with pytest.raises(SystemExit, match="1 benchmark rows have no test score"):
         evaluate.main([str(run), *args])
+
+
+def test_val_scores_must_match_the_current_val_split(world):
+    run, args = world
+    scores_val = pl.read_parquet(run / "scores-val.parquet")
+    scores_val.filter(pl.col("sha256") != "v0").write_parquet(run / "scores-val.parquet")
+
+    with pytest.raises(SystemExit, match="exactly one score per row of the current val split"):
+        evaluate.main([str(run), *args])
+
+
+def test_duplicate_val_scores_fail(world):
+    run, args = world
+    scores_val = pl.read_parquet(run / "scores-val.parquet")
+    pl.concat([scores_val, scores_val.head(1)]).write_parquet(run / "scores-val.parquet")
+
+    with pytest.raises(SystemExit, match="exactly one score per row of the current val split"):
+        evaluate.main([str(run), *args])
+
+
+def test_benchmark_phish_without_label_fails(world, tmp_path):
+    run, args = world
+    test_feats = tmp_path / "features" / "test-000.parquet"
+    pl.read_parquet(test_feats).filter(pl.col("sha256") != "p9").write_parquet(test_feats)
+
+    with pytest.raises(SystemExit, match="1 benchmark phish have no label"):
+        evaluate.main([str(run), *args])
+
+
+def test_threshold_that_flags_nothing_writes_null_precision(world):
+    run, args = world
+    scores_val = pl.read_parquet(run / "scores-val.parquet")
+    # Val benign scores far above every test score: both thresholds flag no test page.
+    scores_val.with_columns(score=pl.col("score") + 10_000).write_parquet(run / "scores-val.parquet")
+    evaluate.main([str(run), *args])
+    text = (run / "report.json").read_text()
+    report = json.loads(text)
+
+    assert "NaN" not in text
+    low = report["base_rates"]["0.05%"]
+    assert low["precision@0.01"]["mean"] is None
+    assert low["precision@0.01"]["n_undefined"] == 2
+    assert low["tpr@0.01"]["mean"] == 0.0

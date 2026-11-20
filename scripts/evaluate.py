@@ -14,6 +14,8 @@ import numpy as np
 import polars as pl
 from sklearn.metrics import precision_recall_curve
 
+from antiphish.splits import split_val
+
 ROOT = Path(__file__).resolve().parent.parent
 VAL_FPRS = (1e-2, 1e-3)
 RECALL = 0.90
@@ -39,10 +41,31 @@ def threshold_free(benign: np.ndarray, phish: np.ndarray) -> dict:
 
 
 def summarize(values: list[float], rng: np.random.Generator) -> dict:
-    v = np.asarray(values)
+    """Mean and bootstrap CI over the benchmarks where the metric is defined.
+
+    Precision is undefined when a threshold flags nothing. Those benchmarks are left out and counted in n_undefined.
+    """
+    v = np.asarray(values, dtype=float)
+    v = v[~np.isnan(v)]
+    out = {"n": len(v), "n_undefined": len(values) - len(v)}
+    if not len(v):
+        return out | {"mean": None, "ci95": [None, None], "std": None, "min": None, "max": None}
     means = v[rng.integers(0, len(v), (BOOTSTRAP, len(v)))].mean(axis=1)
     lo, hi = np.percentile(means, [2.5, 97.5])
-    return {"mean": v.mean(), "ci95": [lo, hi], "std": v.std(), "min": v.min(), "max": v.max(), "n": len(v)}
+    return out | {"mean": v.mean(), "ci95": [lo, hi], "std": v.std(), "min": v.min(), "max": v.max()}
+
+
+def json_safe(x):
+    """NaN and infinity become null; strict JSON parsers reject bare NaN tokens."""
+    if isinstance(x, dict):
+        return {k: json_safe(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [json_safe(v) for v in x]
+    if isinstance(x, (float, np.floating)):
+        return float(x) if np.isfinite(x) else None
+    if isinstance(x, np.integer):
+        return int(x)
+    return x
 
 
 def read_list(path: Path) -> list[str]:
@@ -63,11 +86,12 @@ def lookup(scores: dict[str, float], shas: list[str]) -> np.ndarray:
     return np.array([scores[s] for s in shas])
 
 
-def evaluate_run(run: Path, labels: pl.DataFrame, seen_brands: set[str], benign: list[str], benchmarks: dict) -> dict:
-    val = pl.read_parquet(run / "scores-val.parquet").join(labels, on="sha256", how="left")
+def evaluate_run(run: Path, labels: pl.DataFrame, val_ids: pl.DataFrame, seen_brands, benign, benchmarks) -> dict:
+    val_scores = pl.read_parquet(run / "scores-val.parquet")
+    if val_scores["sha256"].n_unique() != val_scores.height or set(val_scores["sha256"]) != set(val_ids["sha256"]):
+        sys.exit(f"{run}: scores-val.parquet must hold exactly one score per row of the current val split")
+    val = val_scores.join(labels, on="sha256", how="left")
     test = dict(pl.read_parquet(run / "scores-test.parquet").select("sha256", "score").iter_rows())
-    if val["y"].null_count():
-        sys.exit(f"{run}: {val['y'].null_count()} val scores have no label in the feature shards")
     wanted = set(benign).union(*(shas for lists in benchmarks.values() for shas in lists))
     missing = len(wanted - test.keys())
     if missing:
@@ -92,6 +116,8 @@ def evaluate_run(run: Path, labels: pl.DataFrame, seen_brands: set[str], benign:
         }
 
     targets = labels.filter(pl.col("sha256").is_in(benchmarks["full"][0]))
+    if targets.height != len(set(benchmarks["full"][0])):
+        sys.exit(f"{run}: {len(set(benchmarks['full'][0])) - targets.height} benchmark phish have no label in the features")
     slice_of = pl.when(pl.col("target") == "other").then(pl.lit("other"))
     slice_of = slice_of.when(pl.col("target").is_in(list(seen_brands))).then(pl.lit("seen-brand"))
     targets = targets.with_columns(slice=slice_of.otherwise(pl.lit("unseen-brand")))
@@ -121,6 +147,8 @@ def evaluate_run(run: Path, labels: pl.DataFrame, seen_brands: set[str], benign:
 
 
 def cell(s: dict) -> str:
+    if s["mean"] is None:
+        return "undefined"
     if s["n"] == 1:
         return f"{s['mean']:.4f}"
     return f"{s['mean']:.4f} [{s['ci95'][0]:.4f}, {s['ci95'][1]:.4f}]"
@@ -156,7 +184,7 @@ def markdown(reports: list[dict]) -> str:
     lines.append("|" + " --- |" * (3 + len(fprs)))
     for r in reports:
         for name, s in r["slices"].items():
-            lines.append("| " + " | ".join([r["run"], name, str(s["n"])] + [f"{s[f'tpr@{f}']:.4f}" for f in fprs]) + " |")
+            lines.append("| " + " | ".join([r["run"], name, str(s["n"])] + ["undefined" if s[f"tpr@{f}"] is None else f"{s[f'tpr@{f}']:.4f}" for f in fprs]) + " |")
     return "\n".join(lines) + "\n"
 
 
@@ -169,15 +197,17 @@ def main(argv: list[str] | None = None) -> None:
     args = ap.parse_args(argv)
 
     columns = ["sha256", "y", "target"]
-    train = pl.read_parquet(args.features / "train-*.parquet", columns=columns)
+    train = pl.read_parquet(args.features / "train-*.parquet", columns=[*columns, "date"])
+    _, val_ids = split_val(train.select("sha256", "date"))
+    train = train.select(columns)
     labels = pl.concat([train, pl.read_parquet(args.features / "test-*.parquet", columns=columns)])
     seen_brands = set(train.filter(pl.col("y") == 1)["target"].drop_nulls().to_list()) - {"other"}
     benign, benchmarks = read_list(args.benchmark / "benign.txt"), load_benchmarks(args.benchmark)
 
     reports = []
     for run in args.runs:
-        report = evaluate_run(run, labels, seen_brands, benign, benchmarks)
-        (run / "report.json").write_text(json.dumps(report, indent=2, default=float))
+        report = json_safe(evaluate_run(run, labels, val_ids, seen_brands, benign, benchmarks))
+        (run / "report.json").write_text(json.dumps(report, indent=2, allow_nan=False))
         reports.append(report)
     args.out.write_text(markdown(reports))
     print(args.out.read_text())
