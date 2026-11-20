@@ -60,7 +60,7 @@ The brand check does not beat stage 1 on PhreshPhish. Nothing was chosen or meas
 - **The verifier reads the topic, not the role.** At scale it passes pages that are about the brand: Wikipedia articles, resellers, and news. At cap 10 it passes 639 of 1,055 benign claims at 0.5 and 181 at 0.9. U1's 0 of 8 did not hold. We tested three more questions on val: the host added to the context, a 3-way official, about, or unrelated question, and a brand-free sign-in question. None beats `url_html`. The brand-free question separates best, with a claim-level AUC of 0.78. Most of its remaining benign passes are matcher errors such as WA for WhatsApp on wa.gov.
 - **A hard flag rule cannot pay off at this FPR.** `scripts/cascade.py` picks on val ROC AUC up to FPR 1e-2, the rule stage 1 uses. Of 126 configurations, the best scores 0.821, against 0.903 for `url_html`. Each flagged benign page uses one of the 7 val benign pages allowed at FPR 1e-3. When at most 7 benign pages are flagged, every verifier adds at most 3 of the 290 phish claims that stage 1 misses. A perfect verifier on the same claims would reach 0.9525. The allow rule alone is neutral (0.906).
 - **A URL bug reaches stage 1.** `antiphish/views.py` gives scheme-less URLs such as `www.imdb.com/...` an empty host and registered domain. That affects 124 val benign pages, 1,552 test benign pages, and no phish. Stage-1 URL n-grams can learn that a missing scheme means benign, so the U0 numbers may be optimistic.
-- **Open decisions.** Fix the URL bug, then re-extract and retrain stage 1. Decide whether stage 2 should feed a learned risk model in U5 as a feature instead of a hard override. A text-only brand check on PhreshPhish snapshots is not worth more tuning.
+- **Open decisions.** Fix the URL bug, then re-extract and retrain stage 1. Stage 2 feeds the U5 event model as features (see U5). A text-only brand check on PhreshPhish snapshots is not worth more tuning as a hard override.
 
 ## U3. SpecularNet comparison
 
@@ -77,6 +77,7 @@ The brand check does not beat stage 1 on PhreshPhish. Nothing was chosen or meas
 ## U5. Event-driven risk model
 
 - [ ] Replay each captured timeline through stage 1, the brand check, and an event model. Record the risk after each event.
+- [ ] Feed the brand check to the event model as features, not as a hard override. U2 showed that an override cannot help at FPR 1e-3: each benign page it flags uses one of the few benign pages allowed. The features are the claim's alias score, whether the page domain belongs to the claimed brand, the verifier probability, and the brand-free sign-in-page probability. The sign-in question separated claims best in U2, with an AUC of 0.78. `scripts/brand_check.py` writes the first three per page. Test first on PhreshPhish val: a logistic model on stage 1 plus these features, fitted on train and compared with `url_html` by val ROC AUC up to FPR 1e-2.
 - **Verified when** we report phish caught before the first credential keystroke, at a fixed FPR on benign timelines, compared with stage 1 on the first HTML snapshot. This number answers the research question.
 
 ## U6. Extension
