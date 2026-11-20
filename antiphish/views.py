@@ -1,12 +1,15 @@
 """Page row to StaticView row. One HTML parse per page; the HTML is parsed, never executed or followed."""
 
 import re
+from collections import Counter
 from functools import lru_cache
 from urllib.parse import urlsplit
 
+import numpy as np
 import pyarrow as pa
 import tldextract
 from selectolax.lexbor import LexborHTMLParser
+from sklearn.utils import murmurhash3_32
 
 TEXT_CHARS = 2000
 TITLE_CHARS = 500
@@ -40,6 +43,8 @@ SCHEMA = pa.schema(
         ("link_domains", pa.string()),
         ("script_domains", pa.string()),
         *((name, pa.float32() if name == "external_link_fraction" else pa.int32()) for name in NUMERIC),
+        ("dom_keys", pa.list_(pa.uint32())),
+        ("dom_counts", pa.list_(pa.uint32())),
     ]
 )
 
@@ -51,6 +56,7 @@ _URL_SCHEME = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://")
 _OPTION = re.compile(r"<(/?)(option)\b", re.IGNORECASE)
 _X_OPTION = re.compile(r"<(/?)x-(option)\b", re.IGNORECASE)
 _LABELS = {"benign": 0, "phish": 1}
+_DOM_TOKENS = {"-comment": "#comment", "x-option": "option"}
 
 
 def page_url(url: str) -> str:
@@ -108,6 +114,34 @@ def _squash(s: str, limit: int) -> str:
     return " ".join(_X_OPTION.sub(r"<\1\2", s).split())[:limit]
 
 
+def _dom_paths(tree) -> Counter:
+    """DOM path n-grams of a parsed page: each node's token, parent>token, and grandparent>parent>token, with ^ for a
+    missing ancestor. An element's token is its tag, a comment's is #comment, and text is skipped. Each attribute is
+    a child token @name of its element."""
+    bag = Counter()
+    stack = [(tree.root, "^", "^")] if tree.root is not None else []
+    while stack:
+        node, parent, grandparent = stack.pop()
+        tag = node.tag
+        if tag == "-text" or tag is None:
+            continue
+        tag = _DOM_TOKENS.get(tag, tag)
+        bag[tag] += 1
+        bag[f"{parent}>{tag}"] += 1
+        bag[f"{grandparent}>{parent}>{tag}"] += 1
+        if tag == "#comment":
+            continue
+        for name in node.attributes:
+            bag["@" + name] += 1
+            bag[f"{tag}>@{name}"] += 1
+            bag[f"{parent}>{tag}>@{name}"] += 1
+        child = node.child
+        while child is not None:
+            stack.append((child, tag, parent))
+            child = child.next
+    return bag
+
+
 def static_view(page: dict) -> dict:
     url, html = page_url(page["url"]), page["html"] or ""
     host = url_host(url)
@@ -157,6 +191,10 @@ def static_view(page: dict) -> dict:
         "html_length": len(html),
         "n_meta_refresh": sum((m.attributes.get("http-equiv") or "").strip().lower() == "refresh" for m in metas),
     }
+    # Arrays rather than lists, as in domgraph.graph_view, because a writer buffers thousands of rows.
+    bag = _dom_paths(tree)
+    row["dom_keys"] = np.fromiter((murmurhash3_32(g, positive=True) for g in bag), np.uint32, len(bag))
+    row["dom_counts"] = np.fromiter(bag.values(), np.uint32, len(bag))
     tree.strip_tags(["script", "style", "noscript", "template"])
     body = tree.body or tree.root
     row["text"] = _squash(body.text(separator=" ", strip=True), TEXT_CHARS) if body else ""

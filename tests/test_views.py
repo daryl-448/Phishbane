@@ -2,6 +2,7 @@ import datetime
 import time
 
 import pyarrow as pa
+from sklearn.utils import murmurhash3_32
 
 from antiphish.views import SCHEMA, static_view
 
@@ -128,3 +129,31 @@ def test_a_url_without_a_scheme_gets_https_and_its_domain():
 
 def test_a_url_with_a_scheme_is_kept():
     assert static_view(page("http://login.example.net/a", ""))["url"] == "http://login.example.net/a"
+
+
+def test_dom_paths_count_tag_attribute_and_comment_ngrams():
+    html = (
+        '<!doctype html><html lang="en"><body><!-- note --><p class="a">x</p><p class="b">y</p>'
+        '<select name="s"><option value="1">one</option></select></body></html>'
+    )
+    row = static_view(page("https://shop.example.com/", html))
+
+    # Lexbor adds the <head>. Text nodes and the doctype give no n-grams.
+    expected = {
+        "html": 1, "^>html": 1, "^>^>html": 1,
+        "@lang": 1, "html>@lang": 1, "^>html>@lang": 1,
+        "head": 1, "html>head": 1, "^>html>head": 1,
+        "body": 1, "html>body": 1, "^>html>body": 1,
+        "#comment": 1, "body>#comment": 1, "html>body>#comment": 1,
+        "p": 2, "body>p": 2, "html>body>p": 2,
+        "@class": 2, "p>@class": 2, "body>p>@class": 2,
+        "select": 1, "body>select": 1, "html>body>select": 1,
+        "@name": 1, "select>@name": 1, "body>select>@name": 1,
+        "option": 1, "select>option": 1, "body>select>option": 1,
+        "@value": 1, "option>@value": 1, "select>option>@value": 1,
+    }  # fmt: skip
+    assert len(row["dom_keys"]) == len(expected)
+    assert dict(zip(row["dom_keys"].tolist(), row["dom_counts"].tolist())) == {
+        murmurhash3_32(ngram, positive=True): n for ngram, n in expected.items()
+    }
+    assert pa.Table.from_pylist([row], schema=SCHEMA).num_rows == 1
