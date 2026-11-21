@@ -18,6 +18,7 @@ deploy)
 	version=$(git -C "$ROOT" rev-parse HEAD)
 	[ -z "$(git -C "$ROOT" status --porcelain -- capture)" ] || version="$version-dirty"
 	echo "$version" >"$ROOT/capture/VERSION"
+	ssh "$HOST" install -d /opt/anti-phish/capture
 	rsync -a --delete --exclude .venv --exclude __pycache__ --exclude .pytest_cache \
 		"$ROOT/capture/" "$HOST:/opt/anti-phish/capture/"
 	if ! ssh "$HOST" test -f /srv/capture/feeds/tranco/GQ9JK.csv; then
