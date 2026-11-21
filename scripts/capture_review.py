@@ -1,0 +1,220 @@
+"""Summarise live captures and draw the seeded hand-check sample for the U4 gate (docs/PLAN.md, U4).
+
+    uv run python scripts/capture_review.py summary [--root data/captures]
+    uv run python scripts/capture_review.py sample --seed 4 [--n 25] [--root data/captures] [--out runs/capture-review]
+    uv run python scripts/capture_review.py checks runs/capture-review/seed-4/checks.tsv
+
+`summary` prints counts by class, kind, and outcome, captures per UTC day, the longest gap between captures, and
+the delay from the first feed listing to the capture. `sample` draws n phish and n benign captures, runs the checks
+that need no eyes, and writes `sheet.html` and `checks.tsv` for the rest. `checks` reads a filled `checks.tsv` and
+reports each column, with a Wilson interval for the share of phish that show a live phishing page.
+"""
+
+import argparse
+import csv
+import gzip
+import html
+import json
+import math
+import random
+import re
+import shutil
+import statistics
+from collections import Counter
+from datetime import UTC, datetime
+from pathlib import Path
+
+from selectolax.lexbor import LexborHTMLParser
+
+# What the crawler types (capture/livecapture/crawl.py), and the marker it writes in place of a typed value.
+SYNTHETIC = re.compile(r"[a-z]{10}@example\.com|4111111111111111|\[typed\]")
+# Page events whose fields come from instrument.js alone. doc_start and submit carry URLs that the page controls.
+OWN_FIELDS = {"credential_field", "focus", "input", "mutations", "api_first", "counts", "dom_ready", "load", "pagehide"}
+HAND_COLUMNS = ["screenshot_matches_html", "visible_fields_have_events", "live_phish", "note"]
+
+
+def capture_paths(root: Path) -> list[Path]:
+    return sorted(root.glob("captures/*/*.json.gz"))
+
+
+def read(path: Path) -> dict:
+    return json.loads(gzip.decompress(path.read_bytes()))
+
+
+def light(rec: dict) -> dict:
+    task = rec["task"]
+    return {
+        "label": task["label"],
+        "kind": task["kind"],
+        "source": task["source"],
+        "outcome": rec["outcome"],
+        "started_at": rec["started_at"],
+        "finished_at": rec["finished_at"],
+        "delay_s": (rec["started_at"] - task["listed_at"]) / 1000,
+    }
+
+
+def day(ms: float) -> str:
+    return datetime.fromtimestamp(ms / 1000, UTC).strftime("%Y-%m-%d")
+
+
+def summary(root: Path) -> dict:
+    rows = [light(read(p)) for p in capture_paths(root)]
+    if not rows:
+        return {"captures": 0}
+    ends = sorted(r["finished_at"] for r in rows)
+    gaps = [(b - a) / 1000 for a, b in zip(ends, ends[1:])]
+    phish_delays = [r["delay_s"] for r in rows if r["label"] == "phish"]
+    per_day: dict[str, Counter] = {}
+    for r in rows:
+        per_day.setdefault(day(r["started_at"]), Counter())[r["label"]] += 1
+    return {
+        "captures": len(rows),
+        "by_label_kind_outcome": {
+            " ".join(k): n for k, n in sorted(Counter((r["label"], r["kind"], r["outcome"]) for r in rows).items())
+        },
+        "by_source": dict(sorted(Counter((r["source"]) for r in rows).items())),
+        "per_day": {d: dict(c) for d, c in sorted(per_day.items())},
+        "first": datetime.fromtimestamp(ends[0] / 1000, UTC).isoformat(),
+        "last": datetime.fromtimestamp(ends[-1] / 1000, UTC).isoformat(),
+        "longest_gap_s": max(gaps, default=0.0),
+        "phish_listing_to_capture_s": {
+            "median": statistics.median(phish_delays) if phish_delays else None,
+            "p90": statistics.quantiles(phish_delays, n=10)[-1] if len(phish_delays) > 1 else None,
+        },
+        "capture_seconds": {
+            "median": statistics.median((r["finished_at"] - r["started_at"]) / 1000 for r in rows),
+        },
+    }
+
+
+def auto_checks(rec: dict) -> dict:
+    """The gate's checks that need no eyes. None means the capture has nothing to check."""
+    events = rec["events"]
+    clicks = [e["t"] for e in events if e["src"] == "crawler" and e["type"] == "click"]
+    inputs = [e["t"] for e in events if e["src"] == "page" and e["type"] == "input"]
+    by_doc: dict[str, list[float]] = {}
+    for e in events:
+        if e["src"] == "page":
+            by_doc.setdefault(e["doc"], []).append(e["t"])
+    own = [e for e in events if e["src"] == "page" and e["type"] in OWN_FIELDS]
+    echoed = {e["type"] for e in events if e not in own and SYNTHETIC.search(json.dumps(e))}
+    if any(SYNTHETIC.search(r["url"]) for r in rec.get("requests", [])):
+        echoed.add("requests")
+    if any(SYNTHETIC.search(h) for h in rec["html"].values()):
+        echoed.add("html")
+    return {
+        "click_before_input": (min(clicks) < min(inputs)) if inputs and clicks else (None if not inputs else False),
+        "no_value_in_instrument_events": not SYNTHETIC.search(json.dumps(own)),
+        "page_times_ordered": all(ts == sorted(ts) for ts in by_doc.values()),
+        "value_seen_in": " ".join(sorted(echoed)),
+    }
+
+
+def page_text(doc: str, chars: int = 400) -> tuple[str, str]:
+    tree = LexborHTMLParser(doc)
+    title = tree.css_first("title")
+    for node in tree.css("script, style, noscript, template"):
+        node.decompose()
+    body = tree.body.text(separator=" ", strip=True) if tree.body else ""
+    return (title.text(strip=True) if title else ""), " ".join(body.split())[:chars]
+
+
+def timeline(rec: dict) -> str:
+    t0 = rec["started_at"]
+    skip = {"mutations", "counts", "api_first"}
+    lines = [f"{(e['t'] - t0) / 1000:7.2f}s {e['src']:7} {e['type']} {json.dumps({k: v for k, v in e.items() if k not in {'t', 'src', 'doc', 'type'}})[:160]}"
+             for e in rec["events"] if e["type"] not in skip]
+    apis = sorted({e["api"] for e in rec["events"] if e["type"] == "api_first"})
+    return "\n".join(lines) + f"\napi_first: {' '.join(apis)}"
+
+
+def sample(root: Path, seed: int, n: int, out: Path) -> Path:
+    paths = capture_paths(root)
+    by_label: dict[str, list[Path]] = {"phish": [], "benign": []}
+    for p in paths:
+        by_label[read(p)["task"]["label"]].append(p)
+    rng = random.Random(seed)
+    chosen = [(label, p) for label in ("phish", "benign") for p in rng.sample(by_label[label], min(n, len(by_label[label])))]
+    dest = out / f"seed-{seed}"
+    dest.mkdir(parents=True, exist_ok=True)
+    rows, cards = [], []
+    for i, (label, p) in enumerate(chosen):
+        rec = read(p)
+        task = rec["task"]
+        checks = auto_checks(rec)
+        cid = f"{i:02d}-{task['task_id']}"
+        shots = [s for s in rec["snapshots"] if s["screenshot"]]
+        for s in shots:
+            shutil.copy(p.parent / s["screenshot"], dest / f"{cid}-{s['trigger']}.jpg")
+        loaded = next((s for s in rec["snapshots"] if s["trigger"] == "loaded"), None)
+        title, text = page_text(rec["html"][loaded["html_sha256"]]) if loaded else ("", "")
+        fields = [e for e in rec["events"] if e["type"] == "credential_field"]
+        rows.append({"id": cid, "label": label, "kind": task["kind"], "source": task["source"], "url": task["url"],
+                     "outcome": rec["outcome"], **checks, **{c: "" for c in HAND_COLUMNS}})
+        imgs = "".join(f'<figure><img src="{cid}-{s["trigger"]}.jpg"><figcaption>{s["trigger"]}</figcaption></figure>' for s in shots)
+        field_rows = "".join(f"<li>{html.escape(json.dumps({k: f.get(k) for k in ('kind', 'visible', 'via', 'type', 'name', 'path')}))}</li>" for f in fields)
+        cards.append(f"""<section id="{cid}"><h2>{cid} {label} {task['kind']} {task['source']} {rec['outcome']}</h2>
+<p>{html.escape(task['url'])}<br>final: {html.escape(str((rec.get('response') or {}).get('url')))} status {html.escape(str((rec.get('response') or {}).get('status')))}</p>
+<p>auto: {html.escape(json.dumps(checks))}</p><div class="shots">{imgs}</div>
+<p><b>title</b> {html.escape(title)}<br><b>text</b> {html.escape(text)}</p><ul>{field_rows}</ul>
+<pre>{html.escape(timeline(rec))}</pre></section>""")
+    with (dest / "checks.tsv").open("w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0]), delimiter="\t")
+        w.writeheader()
+        w.writerows(rows)
+    (dest / "sheet.html").write_text(f"""<!doctype html><meta charset="utf-8"><title>Capture review seed {seed}</title>
+<style>body{{font:14px system-ui;margin:16px}} .shots{{display:flex;gap:8px;flex-wrap:wrap}} img{{width:480px;border:1px solid #888}}
+pre{{font-size:11px;white-space:pre-wrap}} section{{border-top:2px solid #444;padding-top:8px}}</style>
+<h1>Capture review, seed {seed}, {len(chosen)} captures from {len(paths)}</h1>{''.join(cards)}""")
+    return dest
+
+
+def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    if n == 0:
+        return (0.0, 1.0)
+    p = k / n
+    centre = (p + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    return (centre - half, centre + half)
+
+
+def checks(path: Path) -> dict:
+    with path.open() as f:
+        rows = list(csv.DictReader(f, delimiter="\t"))
+    report = {}
+    for col in ["click_before_input", "no_value_in_instrument_events", "page_times_ordered", "value_seen_in",
+                *HAND_COLUMNS[:2]]:
+        report[col] = dict(Counter(r[col] for r in rows))
+    phish = [r for r in rows if r["label"] == "phish" and r["live_phish"] in {"y", "n"}]
+    k = sum(r["live_phish"] == "y" for r in phish)
+    report["live_phish"] = {"live": k, "checked": len(phish), "share": k / len(phish) if phish else None,
+                            "wilson95": wilson(k, len(phish))}
+    report["mismatches"] = [{"id": r["id"], "note": r["note"]} for r in rows
+                            if r["note"] or "n" in (r["screenshot_matches_html"], r["visible_fields_have_events"])]
+    return report
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("summary")
+    s.add_argument("--root", type=Path, default=Path("data/captures"))
+    d = sub.add_parser("sample")
+    d.add_argument("--root", type=Path, default=Path("data/captures"))
+    d.add_argument("--seed", type=int, required=True)
+    d.add_argument("--n", type=int, default=25)
+    d.add_argument("--out", type=Path, default=Path("runs/capture-review"))
+    c = sub.add_parser("checks")
+    c.add_argument("tsv", type=Path)
+    args = ap.parse_args()
+    if args.cmd == "summary":
+        print(json.dumps(summary(args.root), indent=1))
+    elif args.cmd == "sample":
+        print(sample(args.root, args.seed, args.n, args.out))
+    else:
+        print(json.dumps(checks(args.tsv), indent=1))
+
+
+if __name__ == "__main__":
+    main()

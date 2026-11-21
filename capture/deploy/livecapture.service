@@ -1,0 +1,24 @@
+[Unit]
+Description=anti-phish live capture crawler (U4)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=capture
+Group=capture
+WorkingDirectory=/opt/anti-phish/capture
+Environment=PLAYWRIGHT_BROWSERS_PATH=/var/lib/livecapture/ms-playwright
+ExecStart=/var/lib/livecapture/venv/bin/python -m livecapture run --data /srv/capture
+Restart=always
+RestartSec=30
+TimeoutStopSec=120
+# RAM is 1 GB. Above MemoryHigh the kernel reclaims and swaps the crawler before anything else.
+MemoryHigh=800M
+MemorySwapMax=1500M
+ProtectSystem=strict
+ReadWritePaths=/srv/capture /var/lib/livecapture
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
