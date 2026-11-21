@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import gzip
-import json
 import os
 import random
 import re
 import string
 import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
@@ -16,12 +17,6 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import tldextract
 
-PHISH_FEEDS = {
-    "openphish": "https://openphish.com/feed.txt",
-    "phishunt": "https://phishunt.io/feed.txt",
-    # The newest 100 public scans that their submitters tagged "phishing". No API key: 30 searches a minute per IP.
-    "urlscan": "https://urlscan.io/api/v1/search/?q=task.tags%3Aphishing&size=100",
-}
 POLL_S = 300
 TRANCO_LIST = "GQ9JK"
 TRANCO_URL = f"https://tranco-list.eu/download/{TRANCO_LIST}/1000000"
@@ -62,20 +57,38 @@ def parse_feed(text: str) -> list[str]:
     return list(dict.fromkeys(u for u in map(web_url, text.splitlines()) if u))
 
 
-def parse_urlscan(text: str) -> list[str]:
-    """The submitted URL of each urlscan.io search result, kept as parse_feed keeps lines."""
-    results = json.loads(text)["results"]
-    return parse_feed("\n".join(str(r["task"].get("url", "")) for r in results if isinstance(r, dict) and isinstance(r.get("task"), dict)))
+def parse_domains(text: str) -> list[str]:
+    """One domain per line, as the https URL of its root, kept as parse_feed keeps lines."""
+    return parse_feed("\n".join(f"https://{line.strip()}/" for line in text.splitlines() if line.strip()))
 
 
-PARSERS = {"urlscan": parse_urlscan}
+@dataclass(frozen=True)
+class Feed:
+    url: str
+    parse: Callable[[str], list[str]] = parse_feed
+    poll_s: int = POLL_S
+    # For a list that only grows, such as CERT Polska's: queue only what the newest snapshot lacks. The first poll
+    # queues nothing and saves the list.
+    new_only: bool = False
+
+
+PHISH_FEEDS = {
+    "openphish": Feed("https://openphish.com/feed.txt"),
+    "phishunt": Feed("https://phishunt.io/feed.txt"),
+    # Domains that CERT Polska's analysts added to its warning list. The crawler loads each domain's root.
+    "certpl": Feed("https://hole.cert.pl/domains/v2/domains.txt", parse=parse_domains, poll_s=1800, new_only=True),
+}
+
+
+def latest_snapshot(folder: Path) -> bytes | None:
+    newest = max(folder.glob("*.txt.gz"), default=None)
+    return gzip.decompress(newest.read_bytes()) if newest is not None else None
 
 
 def save_snapshot(folder: Path, content: bytes, at: datetime) -> Path | None:
     """Write `<utc-ts>.txt.gz` when the content differs from the newest snapshot."""
     folder.mkdir(parents=True, exist_ok=True)
-    newest = max(folder.glob("*.txt.gz"), default=None)
-    if newest is not None and gzip.decompress(newest.read_bytes()) == content:
+    if latest_snapshot(folder) == content:
         return None
     path = folder / f"{at.astimezone(timezone.utc):%Y%m%dT%H%M%SZ}.txt.gz"
     atomic_write(path, gzip.compress(content))

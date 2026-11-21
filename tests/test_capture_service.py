@@ -23,7 +23,7 @@ def test_serve_captures_feed_tasks_and_exits_zero_on_sigterm(capture_server, tmp
     db_path = data / "state" / "tasks.sqlite"
     code = (
         "import logging, sys; from pathlib import Path; from livecapture import service; logging.basicConfig(level=20); "
-        f"sys.exit(service.serve(Path({str(data)!r}), phish_feeds={{'fixture': {feed.as_uri()!r}}}, benign_queue=0))"
+        f"sys.exit(service.serve(Path({str(data)!r}), phish_feeds={{'fixture': service.feeds.Feed({feed.as_uri()!r})}}, benign_queue=0))"
     )
     proc = subprocess.Popen(
         [sys.executable, "-c", code], env=os.environ | {"PYTHONPATH": str(CAPTURE)}, stderr=subprocess.PIPE, text=True
@@ -84,12 +84,28 @@ def test_once_then_status_from_the_cli(capture_server, tmp_path):
     assert out["queue"]["total"] == 0 and out["last_capture_at"] and out["free_disk_gb"] > 0
 
 
+
 def test_a_feed_body_that_does_not_parse_is_a_failed_poll(tmp_path):
-    body = tmp_path / "search.json"
-    body.write_text('{"message": "rate limited", "status": 429}')
+    body = tmp_path / "feed.txt"
+    body.write_text("rate limited")
     paths = service.Paths(tmp_path / "data")
     db = TaskDB(paths.db)
-    service.poll(db, paths, "urlscan", body.as_uri())
-    poll = db.summary()["feeds"]["urlscan"]
-    assert poll["ok"] is False and "results" in poll["error"]
-    assert db.summary()["queue"]["total"] == 0 and not (paths.feeds / "urlscan").exists()
+    service.poll(db, paths, "bad", service.feeds.Feed(body.as_uri(), parse=int))
+    poll = db.summary()["feeds"]["bad"]
+    assert poll["ok"] is False and "invalid literal" in poll["error"]
+    assert db.summary()["queue"]["total"] == 0 and not (paths.feeds / "bad").exists()
+
+
+def test_a_growing_list_queues_only_its_new_entries(tmp_path):
+    body = tmp_path / "domains.txt"
+    paths = service.Paths(tmp_path / "data")
+    db = TaskDB(paths.db)
+    feed = service.feeds.Feed(body.as_uri(), parse=service.feeds.parse_domains, new_only=True)
+    body.write_text("old-1.test\nold-2.test\n")
+    service.poll(db, paths, "certpl", feed)
+    assert db.summary()["queue"]["total"] == 0 and len(list((paths.feeds / "certpl").iterdir())) == 1
+    body.write_text("old-1.test\nnew.test\nold-2.test\n")
+    service.poll(db, paths, "certpl", feed)
+    service.poll(db, paths, "certpl", feed)
+    task = db.claim()
+    assert (task.url, task.source, task.label) == ("https://new.test/", "certpl", "phish") and db.claim() is None

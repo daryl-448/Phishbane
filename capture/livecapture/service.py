@@ -104,22 +104,26 @@ class _Benign:
         return out
 
 
-def poll(db: TaskDB, paths: Paths, source: str, url: str) -> None:
+def poll(db: TaskDB, paths: Paths, source: str, feed: feeds.Feed) -> None:
     at = now_ms()
     try:
-        content = feeds.fetch(url)
-        urls = feeds.PARSERS.get(source, feeds.parse_feed)(content.decode("utf-8", "replace"))
+        content = feeds.fetch(feed.url)
+        urls = feed.parse(content.decode("utf-8", "replace"))
     except Exception as e:
         log.warning("feed %s failed: %s", source, e)
         db.polled(source, at, ok=False, error=str(e)[:500])
         return
+    if feed.new_only:
+        previous = feeds.latest_snapshot(paths.feeds / source)
+        old = set(urls if previous is None else feed.parse(previous.decode("utf-8", "replace")))
+        urls = [u for u in urls if u not in old]
     feeds.save_snapshot(paths.feeds / source, content, datetime.now(timezone.utc))
     added = db.enqueue([new_task(u, "phish", source, "feed", at) for u in urls], seen_at=at)
     db.polled(source, at, ok=True, urls=len(urls))
     log.info("feed %s: %d urls, %d new", source, len(urls), added)
 
 
-def serve(data: Path, *, phish_feeds=feeds.PHISH_FEEDS, benign_queue=BENIGN_QUEUE, poll_s=feeds.POLL_S) -> int:
+def serve(data: Path, *, phish_feeds=feeds.PHISH_FEEDS, benign_queue=BENIGN_QUEUE) -> int:
     paths = Paths(data)
     db = TaskDB(paths.db)
     db.reconcile(paths.captures)
@@ -132,10 +136,10 @@ def serve(data: Path, *, phish_feeds=feeds.PHISH_FEEDS, benign_queue=BENIGN_QUEU
     log.info("serving %s at %s", data, version)
     try:
         while not stop.is_set():
-            for source, url in phish_feeds.items():
+            for source, feed in phish_feeds.items():
                 last = db.last_poll(source)
-                if last is None or now_ms() - last >= poll_s * 1000:
-                    poll(db, paths, source, url)
+                if last is None or now_ms() - last >= feed.poll_s * 1000:
+                    poll(db, paths, source, feed)
             if benign is None and benign_queue > 0:
                 try:
                     benign = _Benign(feeds.tranco_sites(paths.tranco))
