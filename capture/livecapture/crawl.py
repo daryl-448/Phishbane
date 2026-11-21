@@ -1,0 +1,487 @@
+"""Load one task in a fresh browser context and follow the capture protocol in DESIGN.md "Live capture"."""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import json
+import os
+import random
+import re
+import signal
+import string
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import quote
+
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import TimeoutError as PlaywrightTimeout
+from playwright.sync_api import sync_playwright
+
+from .feeds import MAX_URL, atomic_write
+from .taskdb import Task
+
+ROOT = Path(__file__).resolve().parent.parent
+INSTRUMENT = (ROOT / "instrument.js").read_text()
+PREFIX = "__antiphish:"
+# Crawler only: forwards the instrument's CustomEvents to Python through a saved console.debug. A Playwright binding
+# would not do: Playwright returns each binding result by calling the page's global eval, which the instrument counts.
+# The extension's content script listens for the same CustomEvent instead.
+FORWARDER = f"""(() => {{ try {{
+  const k = Symbol.for('__antiphishForward');
+  if (window[k]) return;
+  Object.defineProperty(window, k, {{ value: 1 }});
+  const apply = Reflect.apply, debug = console.debug, c = console;
+  window.addEventListener('__antiphish', (e) => {{ try {{ apply(debug, c, ['{PREFIX}' + e.detail]); }} catch (_) {{}} }}, true);
+}} catch (_) {{}} }})();
+"""
+VIEWPORT = {"width": 1280, "height": 800}
+NAV_S = 30
+LOAD_S = 15
+CAPTURE_S = 90
+WATCHDOG_GRACE_S = 20
+MAX_REQUESTS = 1000
+MAX_EVENTS = 20_000
+MAX_DETAIL = 1 << 16
+RESPONSE_HEADERS = (
+    "content-type", "content-length", "content-security-policy", "cache-control", "date", "last-modified",
+    "location", "server", "strict-transport-security", "x-frame-options", "x-powered-by",
+)
+TYPED_MARK = "[typed]"
+
+
+class Abandoned(Exception):
+    """The service is stopping; the task goes back to the queue."""
+
+
+class _Deadline(Exception):
+    pass
+
+
+def now_ms() -> float:
+    return round(time.time() * 1000, 1)
+
+
+class Browser:
+    """One Chromium process, relaunched by the service after a crash and every 50 captures."""
+
+    def __init__(self):
+        self._pw = sync_playwright().start()
+        self._browser = None
+        self.launch()
+
+    def launch(self) -> None:
+        self._close_browser()
+        self._marker = f"--antiphish-browser={uuid.uuid4().hex}"
+        self._browser = self._pw.chromium.launch(
+            channel="chromium",
+            chromium_sandbox=os.environ.get("LIVECAPTURE_SANDBOX", "1") != "0",
+            args=[self._marker, "--disable-blink-features=AutomationControlled"],
+        )
+        self.dead = False
+        self._browser.on("disconnected", lambda _: setattr(self, "dead", True))
+        self.version = self._browser.version
+        cdp = self._browser.new_browser_cdp_session()
+        self.user_agent = cdp.send("Browser.getVersion")["userAgent"].replace("HeadlessChrome", "Chrome")
+        cdp.detach()
+        self.captures = 0
+
+    def new_context(self):
+        return self._browser.new_context(
+            viewport=VIEWPORT, locale="en-US", user_agent=self.user_agent, accept_downloads=False
+        )
+
+    def kill(self) -> None:
+        """SIGKILL the browser process from any thread. A hung renderer then fails the pending call."""
+        marker = self._marker.encode()
+        for proc in Path("/proc").iterdir():
+            if not proc.name.isdigit():
+                continue
+            try:
+                if marker in (proc / "cmdline").read_bytes():
+                    os.kill(int(proc.name), signal.SIGKILL)
+            except OSError:
+                pass
+
+    def _close_browser(self) -> None:
+        if self._browser is not None:
+            try:
+                self._browser.close()
+            except PlaywrightError:
+                pass
+            self._browser = None
+
+    def close(self) -> None:
+        self._close_browser()
+        try:
+            self._pw.stop()
+        except Exception:
+            pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+class Session:
+    """A fresh context with the instrument installed. Records events, requests, and navigations in arrival order."""
+
+    def __init__(self, browser: Browser):
+        self.events: list[dict] = []
+        self.requests: list[dict] = []
+        self.navigations: list[dict] = []
+        self.response: dict | None = None
+        self.crashed = False
+        self._request_index: dict = {}
+        self.context = browser.new_context()
+        self.context.add_init_script(FORWARDER + INSTRUMENT)
+        self.context.on("request", self._on_request)
+        self.context.on("response", self._on_response)
+        self.page = self.context.new_page()
+        self.page.on("console", self._on_console)
+        self.page.on("crash", lambda _: setattr(self, "crashed", True))
+        self.page.on("framenavigated", self._on_navigated)
+
+    def _on_console(self, message) -> None:
+        text = message.text
+        if not text.startswith(PREFIX) or len(text) > MAX_DETAIL or len(self.events) >= MAX_EVENTS:
+            return
+        try:
+            event = json.loads(text[len(PREFIX):])
+        except ValueError:
+            return
+        if isinstance(event, dict) and event.get("src") == "page":
+            self.events.append(event)
+
+    def _on_request(self, request) -> None:
+        if len(self.requests) < MAX_REQUESTS:
+            self._request_index[request] = len(self.requests)
+            self.requests.append(
+                {"t": now_ms(), "url": request.url[:MAX_URL], "method": request.method, "type": request.resource_type, "status": None}
+            )
+
+    def _on_response(self, response) -> None:
+        i = self._request_index.get(response.request)
+        if i is not None:
+            self.requests[i]["status"] = response.status
+        try:
+            main = response.frame == self.page.main_frame and response.request.is_navigation_request()
+        except PlaywrightError:  # service worker responses have no frame
+            return
+        if main:
+            headers = response.headers
+            self.response = {
+                "status": response.status,
+                "url": response.url[:MAX_URL],
+                "headers": {h: headers[h] for h in RESPONSE_HEADERS if h in headers},
+            }
+            self.crawler("response", status=response.status, url=response.url[:MAX_URL])
+
+    def _on_navigated(self, frame) -> None:
+        if frame == self.page.main_frame:
+            t = now_ms()
+            self.navigations.append({"t": t, "url": frame.url[:MAX_URL]})
+            self.crawler("nav", url=frame.url[:MAX_URL])
+
+    def crawler(self, type: str, **fields) -> dict:
+        event = {"t": now_ms(), "src": "crawler", "doc": None, "type": type, **fields}
+        self.events.append(event)
+        return event
+
+    def page_events(self, type: str) -> list[dict]:
+        return [e for e in self.events if e.get("src") == "page" and e.get("type") == type]
+
+    def current_docs(self) -> dict[str, list]:
+        """doc id -> the frames that may hold it. The newest top document is the main frame's. A frame document
+        matches the frames whose URL, without fragment, is its doc_start URL."""
+        main = self.page.main_frame
+        frames: dict[str, list] = {}
+        for f in self.page.frames:
+            if f != main:
+                frames.setdefault(_defrag(f.url), []).append(f)
+        out, top = {}, None
+        for e in self.page_events("doc_start"):
+            if e.get("top") is True:
+                top = e.get("doc")
+            elif _defrag(str(e.get("url"))) in frames:
+                out[e.get("doc")] = frames[_defrag(str(e.get("url")))]
+        if top is not None:
+            out[top] = [main]
+        return out
+
+    def close(self) -> None:
+        try:
+            self.context.close()
+        except PlaywrightError:
+            pass
+
+
+def _defrag(url: str) -> str:
+    return url.partition("#")[0]
+
+
+def pick_fields(events: list[dict], live_docs) -> list[dict]:
+    """Visible credential fields in live documents, in click order: identifiers first, then the top document first,
+    then the order the fields were reported."""
+    top = {e.get("doc"): e.get("top") is True for e in events if e.get("src") == "page" and e.get("type") == "doc_start"}
+    latest: dict[tuple, dict] = {}
+    for e in events:
+        if e.get("src") == "page" and e.get("type") == "credential_field" and isinstance(e.get("path"), str):
+            latest[(e.get("doc"), e["path"])] = e
+    fields = [e for e in latest.values() if e.get("visible") is True and e.get("doc") in live_docs]
+    return sorted(fields, key=lambda e: (e.get("kind") != "identifier", not top.get(e.get("doc"), False)))
+
+
+def synthetic(kind: str, input_type: str | None, rng: random.Random) -> str:
+    if kind == "identifier":
+        if input_type in ("tel", "number"):
+            return "".join(rng.choice(string.digits) for _ in range(10))
+        return "".join(rng.choice(string.ascii_lowercase) for _ in range(10)) + "@example.com"
+    if kind == "password":
+        return "".join(rng.choice(string.ascii_letters + string.digits) for _ in range(12))
+    if kind == "otp":
+        return "".join(rng.choice(string.digits) for _ in range(6))
+    return "4111111111111111"
+
+
+def _scrubber(values: list[str]):
+    """Replace each typed value, its percent-encoding, and any prefix of six or more characters of a non-numeric
+    value, so that the record never holds what the crawler typed, even when the page echoes or sends it."""
+    patterns = []
+    for v in values:
+        n = len(v) if v.isdigit() else min(6, len(v))
+        patterns.append(re.escape(v[:n]) + "".join("(?:" + re.escape(c) for c in v[n:]) + ")?" * (len(v) - n))
+        if quote(v, safe="") != v:
+            patterns.append(re.escape(quote(v, safe="")))
+    rx = re.compile("|".join(sorted(patterns, key=len, reverse=True)))
+
+    def scrub(x):
+        if isinstance(x, str):
+            return rx.sub(TYPED_MARK, x)
+        if isinstance(x, list):
+            return [scrub(v) for v in x]
+        if isinstance(x, dict):
+            return {k: scrub(v) for k, v in x.items()}
+        return x
+
+    return scrub
+
+
+def _message(e: BaseException) -> str:
+    return (str(e).strip().splitlines() or [type(e).__name__])[0][:500]
+
+
+@dataclass
+class Capture:
+    record: dict
+    screenshots: dict[str, bytes] = field(default_factory=dict)
+
+    @property
+    def outcome(self) -> str:
+        return self.record["outcome"]
+
+    def snapshot_html(self, trigger: str) -> tuple[str, str] | None:
+        """(url, html) of the snapshot with this trigger."""
+        for s in self.record["snapshots"]:
+            if s["trigger"] == trigger and s["html_sha256"]:
+                return s["url"], self.record["html"][s["html_sha256"]]
+        return None
+
+
+class _Protocol:
+    def __init__(self, browser: Browser, task: Task, stop, rng: random.Random):
+        self.task, self.stop, self.rng = task, stop, rng
+        self.deadline = time.monotonic() + CAPTURE_S
+        self.s = Session(browser)
+        self.page = self.s.page
+        self.snapshots: list[dict] = []
+        self.screenshots: dict[str, bytes] = {}
+        self.typed: list[str] = []
+
+    def left(self, seconds: float, until: float | None = None) -> float:
+        """Milliseconds a step may take, capped by the capture deadline."""
+        now = time.monotonic()
+        if now >= self.deadline:
+            raise _Deadline
+        end = min(self.deadline, until) if until else self.deadline
+        return max(1.0, min(seconds, end - now) * 1000)
+
+    def wait(self, seconds: float) -> None:
+        if self.stop():
+            raise Abandoned
+        self.page.wait_for_timeout(self.left(seconds))
+
+    def snapshot(self, trigger: str, screenshot: bool = False) -> None:
+        if self.stop():
+            raise Abandoned
+        event = self.s.crawler("snapshot", trigger=trigger)
+        try:
+            html = self.page.content()
+        except PlaywrightError:
+            self.page.wait_for_timeout(self.left(0.5))
+            try:
+                html = self.page.content()
+            except PlaywrightError as e:
+                html, event["error"] = None, _message(e)
+        name = None
+        if screenshot:
+            try:
+                self.screenshots[trigger] = self.page.screenshot(type="jpeg", quality=50, timeout=self.left(10))
+                name = f"{self.task.task_id}-{trigger}.jpg"
+            except PlaywrightError as e:
+                event["error"] = _message(e)
+        self.snapshots.append({"t": event["t"], "trigger": trigger, "url": self.page.url[:MAX_URL], "html": html, "screenshot": name})
+
+    def run(self) -> tuple[str, str | None]:
+        page, s = self.page, self.s
+        # 2. Load, wait for load at most 15 s after DOMContentLoaded, then 3 s more.
+        s.crawler("goto", url=self.task.url[:MAX_URL])
+        nav_end = time.monotonic() + NAV_S
+        try:
+            page.goto(self.task.url, wait_until="commit", timeout=self.left(NAV_S, nav_end))
+            page.wait_for_load_state("domcontentloaded", timeout=self.left(NAV_S, nav_end))
+        except PlaywrightTimeout as e:
+            return "timeout", _message(e)
+        except PlaywrightError as e:
+            if s.crashed:
+                raise
+            return "nav_error", _message(e)
+        try:
+            page.wait_for_load_state("load", timeout=self.left(LOAD_S))
+            loaded = True
+        except PlaywrightTimeout:
+            loaded = False
+        self.wait(3)
+        s.crawler("settled", load=loaded)
+        self.snapshot("loaded", screenshot=True)
+        mark = len(s.events)
+        # 4. Mouse across the page, scroll down 400 px and back.
+        s.crawler("mouse", action="move", points=[[100, 100], [1180, 700], [640, 400]])
+        page.mouse.move(100, 100)
+        page.mouse.move(1180, 700, steps=12)
+        page.mouse.move(640, 400, steps=6)
+        s.crawler("mouse", action="wheel", dy=400)
+        page.mouse.wheel(0, 400)
+        self.wait(0.3)
+        s.crawler("mouse", action="wheel", dy=-400)
+        page.mouse.wheel(0, -400)
+        self.wait(1)
+        if any(e.get("type") == "credential_field" and e.get("visible") is True for e in s.events[mark:] if e.get("src") == "page"):
+            self.snapshot("credential")
+        # 5. Click the first visible credential field.
+        target = self.click()
+        if target is not None:
+            self.wait(1)
+            self.snapshot("focus", screenshot=True)
+            # 6. Type a synthetic value of the field's kind.
+            self.type(target)
+            self.wait(2)
+            self.snapshot("typed")
+        # 7. Let the last counts event arrive.
+        self.wait(1)
+        return "loaded", None
+
+    def click(self) -> dict | None:
+        docs = self.s.current_docs()
+        for field_event in pick_fields(self.s.events, docs)[:3]:
+            selector = "css=" + field_event["path"]
+            frame = next((f for f in docs[field_event["doc"]] if f.locator(selector).count() == 1), None)
+            if frame is None:
+                continue
+            event = self.s.crawler(
+                "click", path=field_event["path"], kind=field_event["kind"], field_doc=field_event["doc"], frame=frame.url[:MAX_URL]
+            )
+            try:
+                frame.locator(selector).click(timeout=self.left(3))
+                return field_event
+            except PlaywrightError as e:
+                event["error"] = _message(e)
+        return None
+
+    def type(self, field_event: dict) -> None:
+        seen = " ".join(s["html"] or "" for s in self.snapshots) + " ".join(r["url"] for r in self.s.requests)
+        value = synthetic(field_event["kind"], field_event.get("input_type"), self.rng)
+        for _ in range(20):
+            if value not in seen:
+                break
+            value = synthetic(field_event["kind"], field_event.get("input_type"), self.rng)
+        self.typed.append(value)
+        self.s.crawler("type", kind=field_event["kind"], length=len(value))
+        for ch in value:
+            self.page.keyboard.type(ch)
+            self.page.wait_for_timeout(self.left(self.rng.uniform(0.06, 0.12)))
+
+
+def capture(browser: Browser, task: Task, *, sources: list[str], code_version: str, stop=lambda: False, rng=None) -> Capture:
+    """Run the protocol on one task. Raises Abandoned when stop() turns true; any other failure is the outcome."""
+    started = now_ms()
+    watchdog = threading.Timer(CAPTURE_S + WATCHDOG_GRACE_S, browser.kill)
+    watchdog.daemon = True
+    watchdog.start()
+    proto = None
+    try:
+        proto = _Protocol(browser, task, stop, rng or random.Random())
+        outcome, error = proto.run()
+    except Abandoned:
+        raise
+    except Exception as e:
+        late = proto is not None and time.monotonic() >= proto.deadline
+        outcome, error = ("timeout" if late else "crashed"), _message(e) or type(e).__name__
+    finally:
+        watchdog.cancel()
+        if proto is not None:
+            proto.s.close()
+    browser.captures += 1
+    if outcome == "crashed" or (proto is not None and proto.s.crashed):
+        browser.dead = True
+    s = proto.s if proto else None
+    if s is not None:
+        s.crawler("end", outcome=outcome)
+    record = {
+        "schema": 1,
+        "task": task.record() | {"sources": sources},
+        "crawler": {
+            "code_version": code_version,
+            "browser_version": browser.version,
+            "user_agent": browser.user_agent,
+            "viewport": VIEWPORT,
+        },
+        "started_at": started,
+        "finished_at": now_ms(),
+        "outcome": outcome,
+        "error": error,
+        "response": s.response if s else None,
+        "navigations": s.navigations if s else [],
+        "requests": s.requests if s else [],
+        "events": s.events if s else [],
+        "snapshots": proto.snapshots if proto else [],
+        "html": {},
+    }
+    if proto is not None and proto.typed:
+        record = _scrubber(proto.typed)(record)
+    for snap in record["snapshots"]:
+        html = snap.pop("html")
+        snap["html_sha256"] = None
+        if html is not None:
+            snap["html_sha256"] = hashlib.sha256(html.encode()).hexdigest()
+            record["html"][snap["html_sha256"]] = html
+    return Capture(record, proto.screenshots if proto else {})
+
+
+def write_capture(captures: Path, cap: Capture) -> Path:
+    """Screenshots first, then the JSON, each written to `<name>.tmp` and renamed. A capture exists once its JSON does."""
+    day = datetime.fromtimestamp(cap.record["started_at"] / 1000, timezone.utc).strftime("%Y-%m-%d")
+    folder = captures / day
+    folder.mkdir(parents=True, exist_ok=True)
+    task_id = cap.record["task"]["task_id"]
+    for trigger, jpeg in cap.screenshots.items():
+        atomic_write(folder / f"{task_id}-{trigger}.jpg", jpeg)
+    path = folder / f"{task_id}.json.gz"
+    atomic_write(path, gzip.compress(json.dumps(cap.record, ensure_ascii=False).encode()))
+    return path

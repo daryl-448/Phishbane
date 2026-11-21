@@ -1,0 +1,10 @@
+<!doctype html>
+<html><head><title>Hidden field</title></head>
+<body>
+<form method="post" action="/submit">
+  <input type="email" id="email" name="email" style="display:none">
+</form>
+<script>
+addEventListener('load', () => setTimeout(() => { document.getElementById('email').style.display = 'block'; }, 300));
+</script>
+</body></html>

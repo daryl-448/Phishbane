@@ -1,0 +1,13 @@
+<!doctype html>
+<html><head><title>Late field</title></head>
+<body>
+<form id="f" method="post" action="/submit"></form>
+<script>
+addEventListener('load', () => setTimeout(() => {
+  const input = document.createElement('input');
+  input.type = 'password';
+  input.name = 'pw';
+  document.getElementById('f').appendChild(input);
+}, 300));
+</script>
+</body></html>

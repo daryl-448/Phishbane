@@ -1,0 +1,16 @@
+<!doctype html>
+<html><head><title>Sign in</title></head>
+<body>
+<form method="post" action="/submit">
+  <input type="password" id="password" name="password">
+  <input type="text" id="user" name="username" placeholder="Email or phone">
+  <button type="submit">Next</button>
+</form>
+<p id="echo"></p>
+<script>
+document.getElementById('user').addEventListener('input', (e) => {
+  document.getElementById('echo').textContent = 'Welcome ' + e.target.value;
+  fetch('/log?v=' + encodeURIComponent(e.target.value));
+});
+</script>
+</body></html>

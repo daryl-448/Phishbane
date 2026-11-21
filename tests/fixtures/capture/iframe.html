@@ -1,0 +1,10 @@
+<!doctype html>
+<html><head><title>Frames</title></head>
+<body>
+<p>Parent</p>
+<iframe id="same" src="/child.html" width="400" height="200"></iframe>
+<iframe id="cross" width="400" height="200"></iframe>
+<script>
+document.getElementById('cross').src = location.protocol + '//localhost:' + location.port + '/child.html';
+</script>
+</body></html>

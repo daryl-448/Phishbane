@@ -1,0 +1,28 @@
+<!doctype html>
+<html><head><title>APIs</title></head>
+<body>
+<canvas id="c" width="10" height="10"></canvas>
+<pre id="out"></pre>
+<pre id="errors"></pre>
+<script>
+const errors = [];
+addEventListener('error', (e) => { errors.push(String(e.message)); document.getElementById('errors').textContent = errors.join('\n'); });
+addEventListener('unhandledrejection', (e) => { errors.push('rejection ' + e.reason); document.getElementById('errors').textContent = errors.join('\n'); });
+addEventListener('load', () => {
+  eval('1 + 1');
+  eval('2 + 2');
+  atob('YQ=='); atob('Yg=='); atob('Yw==');
+  fetch('/ping.txt').catch(() => {});
+  localStorage.setItem('k', 'v');
+  document.getElementById('c').toDataURL();
+  navigator.clipboard.writeText('copied').catch(() => {});
+  setTimeout('void 0', 0);
+  document.getElementById('out').textContent = JSON.stringify({
+    fetch: fetch.toString(),
+    cookieGetter: Object.getOwnPropertyDescriptor(Document.prototype, 'cookie').get.toString(),
+    toString: Function.prototype.toString.toString(),
+    fetchName: fetch.name,
+  });
+});
+</script>
+</body></html>

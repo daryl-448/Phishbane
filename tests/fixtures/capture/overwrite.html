@@ -1,0 +1,21 @@
+<!doctype html>
+<html><head><title>Overwrite</title></head>
+<body>
+<form id="f"></form>
+<script>
+addEventListener('load', () => {
+  window.dispatchEvent = () => false;
+  EventTarget.prototype.dispatchEvent = () => false;
+  JSON.stringify = () => '"broken"';
+  window.CustomEvent = function () {};
+  Object.prototype.toJSON = function () { return 'hijacked'; };
+  console.debug = () => {};
+  Reflect.apply = () => undefined;
+  setTimeout(() => {
+    const input = document.createElement('input');
+    input.type = 'password';
+    document.getElementById('f').appendChild(input);
+  }, 200);
+});
+</script>
+</body></html>
