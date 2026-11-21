@@ -2,7 +2,11 @@ import gzip
 import random
 from datetime import datetime, timedelta, timezone
 
-from livecapture.feeds import derive, home_order, links_of, parse_feed, save_snapshot, tranco_sites
+import json
+
+import pytest
+
+from livecapture.feeds import derive, home_order, links_of, parse_feed, parse_urlscan, save_snapshot, tranco_sites
 
 
 def test_parse_feed_keeps_web_urls_once():
@@ -81,3 +85,21 @@ def test_derive_is_a_function_of_its_inputs():
 def test_derive_without_links_gives_only_notfound():
     out = derive("https://a.test/", "https://a.test/", [], random.Random(0))
     assert [k for k, _ in out] == ["notfound"]
+
+
+def test_parse_urlscan_keeps_each_submitted_web_url_once():
+    results = [
+        {"task": {"url": "https://a.test/login", "time": "2026-11-21T08:19:13Z"}, "page": {"url": "https://a.test/next"}},
+        {"task": {"url": "javascript:alert(1)"}},
+        {"task": {"url": "https://a.test/login"}},
+        {"task": {}},
+        {"page": {"url": "https://no-task.test/"}},
+        "junk",
+        {"task": {"url": "http://b.test/x?y=1"}},
+    ]
+    assert parse_urlscan(json.dumps({"results": results, "total": 7})) == ["https://a.test/login", "http://b.test/x?y=1"]
+
+
+def test_parse_urlscan_rejects_an_error_body():
+    with pytest.raises(KeyError):
+        parse_urlscan(json.dumps({"message": "rate limited", "status": 429}))

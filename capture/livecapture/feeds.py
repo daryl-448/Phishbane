@@ -1,8 +1,9 @@
-"""Task sources. Phish come from two public feeds; benign tasks start from a pinned Tranco list."""
+"""Task sources. Phish come from three public feeds; benign tasks start from a pinned Tranco list."""
 
 from __future__ import annotations
 
 import gzip
+import json
 import os
 import random
 import re
@@ -18,6 +19,8 @@ import tldextract
 PHISH_FEEDS = {
     "openphish": "https://openphish.com/feed.txt",
     "phishunt": "https://phishunt.io/feed.txt",
+    # The newest 100 public scans that their submitters tagged "phishing". No API key: 30 searches a minute per IP.
+    "urlscan": "https://urlscan.io/api/v1/search/?q=task.tags%3Aphishing&size=100",
 }
 POLL_S = 300
 TRANCO_LIST = "GQ9JK"
@@ -57,6 +60,15 @@ def web_url(line: str) -> str | None:
 def parse_feed(text: str) -> list[str]:
     """One URL per line. Keeps http and https URLs in feed order, once each."""
     return list(dict.fromkeys(u for u in map(web_url, text.splitlines()) if u))
+
+
+def parse_urlscan(text: str) -> list[str]:
+    """The submitted URL of each urlscan.io search result, kept as parse_feed keeps lines."""
+    results = json.loads(text)["results"]
+    return parse_feed("\n".join(str(r["task"].get("url", "")) for r in results if isinstance(r, dict) and isinstance(r.get("task"), dict)))
+
+
+PARSERS = {"urlscan": parse_urlscan}
 
 
 def save_snapshot(folder: Path, content: bytes, at: datetime) -> Path | None:

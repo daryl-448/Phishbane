@@ -82,3 +82,14 @@ def test_once_then_status_from_the_cli(capture_server, tmp_path):
     assert out["by_state"] == {"done": 1} and out["by_outcome"] == {"loaded": 1}
     assert list(out["captures_per_day"].values()) == [{"phish": 1}]
     assert out["queue"]["total"] == 0 and out["last_capture_at"] and out["free_disk_gb"] > 0
+
+
+def test_a_feed_body_that_does_not_parse_is_a_failed_poll(tmp_path):
+    body = tmp_path / "search.json"
+    body.write_text('{"message": "rate limited", "status": 429}')
+    paths = service.Paths(tmp_path / "data")
+    db = TaskDB(paths.db)
+    service.poll(db, paths, "urlscan", body.as_uri())
+    poll = db.summary()["feeds"]["urlscan"]
+    assert poll["ok"] is False and "results" in poll["error"]
+    assert db.summary()["queue"]["total"] == 0 and not (paths.feeds / "urlscan").exists()

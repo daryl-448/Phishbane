@@ -108,12 +108,12 @@ def poll(db: TaskDB, paths: Paths, source: str, url: str) -> None:
     at = now_ms()
     try:
         content = feeds.fetch(url)
+        urls = feeds.PARSERS.get(source, feeds.parse_feed)(content.decode("utf-8", "replace"))
     except Exception as e:
         log.warning("feed %s failed: %s", source, e)
         db.polled(source, at, ok=False, error=str(e)[:500])
         return
     feeds.save_snapshot(paths.feeds / source, content, datetime.now(timezone.utc))
-    urls = feeds.parse_feed(content.decode("utf-8", "replace"))
     added = db.enqueue([new_task(u, "phish", source, "feed", at) for u in urls], seen_at=at)
     db.polled(source, at, ok=True, urls=len(urls))
     log.info("feed %s: %d urls, %d new", source, len(urls), added)
@@ -128,6 +128,7 @@ def serve(data: Path, *, phish_feeds=feeds.PHISH_FEEDS, benign_queue=BENIGN_QUEU
     previous = {sig: signal.signal(sig, lambda *_: stop.set()) for sig in (signal.SIGTERM, signal.SIGINT)}
     benign: _Benign | None = None
     browser: crawl.Browser | None = None
+    last_label = None
     log.info("serving %s at %s", data, version)
     try:
         while not stop.is_set():
@@ -157,10 +158,12 @@ def serve(data: Path, *, phish_feeds=feeds.PHISH_FEEDS, benign_queue=BENIGN_QUEU
                     log.exception("browser launch failed; retrying in %d s", LAUNCH_RETRY_S)
                     stop.wait(LAUNCH_RETRY_S)
                     continue
-            task = db.claim()
+            # Phish and benign take turns when both are queued, so a busy feed cannot starve the benign side.
+            task = db.claim(first="benign" if last_label == "phish" else "phish")
             if task is None:
                 stop.wait(IDLE_S)
                 continue
+            last_label = task.label
             try:
                 started = time.monotonic()
                 cap, record = process(db, browser, task, paths, version, stop=stop.is_set)

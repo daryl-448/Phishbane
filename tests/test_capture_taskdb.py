@@ -49,6 +49,13 @@ def test_feeds_take_turns_within_a_poll_round(tmp_path):
                      "https://o1.test/", "https://o2.test/"]
 
 
+def test_claim_takes_the_first_label_while_it_has_tasks(tmp_path):
+    db = db_at(tmp_path)
+    db.enqueue([phish("https://p.test/", 2000), benign("https://b1.test/", 100), benign("https://b2.test/", 50)], seen_at=2000)
+    order = [db.claim(first="benign").url, db.claim(first="phish").url, db.claim(first="phish").url]
+    assert order == ["https://b2.test/", "https://p.test/", "https://b1.test/"]
+
+
 def test_crash_retries_once_then_fails(tmp_path):
     db = db_at(tmp_path)
     db.enqueue([phish("https://a.test/", 1)], seen_at=1)
