@@ -92,7 +92,7 @@ A credential field is an `input` of one of four kinds. `instrument.js` holds the
 | `task_id` | str | The first 16 hex characters of the SHA-256 of `url` |
 | `url` | str | The URL to load |
 | `label` | str | `phish` or `benign`. A phish label is the feed's claim, not a checked label. |
-| `source` | str | `openphish`, `phishunt`, or `tranco`: the first source that listed the URL |
+| `source` | str | `openphish`, `phishunt`, `urlscan`, or `tranco`: the first source that listed the URL |
 | `kind` | str | `feed` for phish. `home`, `deep`, `login`, or `notfound` for benign. |
 | `listed_at` | float | Epoch ms when a feed first listed the URL, or when the crawler made the task |
 | `rank` | int or null | The Tranco rank of the benign site |
