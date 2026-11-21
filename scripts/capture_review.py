@@ -1,13 +1,14 @@
 """Summarise live captures and draw the seeded hand-check sample for the U4 gate (docs/PLAN.md, U4).
 
-    uv run python scripts/capture_review.py summary [--root data/captures]
-    uv run python scripts/capture_review.py sample --seed 4 [--n 25] [--root data/captures] [--out runs/capture-review]
+    uv run python scripts/capture_review.py summary [--root data/captures] [--since 2026-11-21T08:41:29Z]
+    uv run python scripts/capture_review.py sample --seed 4 --since 2026-11-21T08:41:29Z [--n 25] [--out runs/capture-review]
     uv run python scripts/capture_review.py checks runs/capture-review/seed-4/checks.tsv
 
 `summary` prints counts by class, kind, and outcome, captures per UTC day, the longest gap between captures, and
 the delay from the first feed listing to the capture. `sample` draws n phish and n benign captures, runs the checks
 that need no eyes, and writes `sheet.html` and `checks.tsv` for the rest. `checks` reads a filled `checks.tsv` and
-reports each column, with a Wilson interval for the share of phish that show a live phishing page.
+reports each column, with a Wilson interval for the share of phish that show a live phishing page. `--since` keeps
+captures that started at or after a UTC time. The U4 week starts at 2026-11-21T08:41:29Z (docs/PLAN.md, U4).
 """
 
 import argparse
@@ -33,8 +34,11 @@ OWN_FIELDS = {"credential_field", "focus", "input", "mutations", "api_first", "c
 HAND_COLUMNS = ["screenshot_matches_html", "visible_fields_have_events", "live_phish", "note"]
 
 
-def capture_paths(root: Path) -> list[Path]:
-    return sorted(root.glob("captures/*/*.json.gz"))
+def capture_paths(root: Path, since: float = 0.0) -> list[Path]:
+    """Capture files whose capture started at or after `since`, in epoch ms. Folders are UTC start dates."""
+    day0 = datetime.fromtimestamp(since / 1000, UTC).strftime("%Y-%m-%d")
+    paths = sorted(p for p in root.glob("captures/*/*.json.gz") if p.parent.name >= day0)
+    return [p for p in paths if read(p)["started_at"] >= since] if since else paths
 
 
 def read(path: Path) -> dict:
@@ -58,8 +62,8 @@ def day(ms: float) -> str:
     return datetime.fromtimestamp(ms / 1000, UTC).strftime("%Y-%m-%d")
 
 
-def summary(root: Path) -> dict:
-    rows = [light(read(p)) for p in capture_paths(root)]
+def summary(root: Path, since: float = 0.0) -> dict:
+    rows = [light(read(p)) for p in capture_paths(root, since)]
     if not rows:
         return {"captures": 0}
     ends = sorted(r["finished_at"] for r in rows)
@@ -129,8 +133,8 @@ def timeline(rec: dict) -> str:
     return "\n".join(lines) + f"\napi_first: {' '.join(apis)}"
 
 
-def sample(root: Path, seed: int, n: int, out: Path) -> Path:
-    paths = capture_paths(root)
+def sample(root: Path, seed: int, n: int, out: Path, since: float = 0.0) -> Path:
+    paths = capture_paths(root, since)
     by_label: dict[str, list[Path]] = {"phish": [], "benign": []}
     for p in paths:
         by_label[read(p)["task"]["label"]].append(p)
@@ -195,23 +199,29 @@ def checks(path: Path) -> dict:
     return report
 
 
+def epoch_ms(iso: str) -> float:
+    return datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp() * 1000
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("summary")
     s.add_argument("--root", type=Path, default=Path("data/captures"))
+    s.add_argument("--since", type=epoch_ms, default=0.0)
     d = sub.add_parser("sample")
     d.add_argument("--root", type=Path, default=Path("data/captures"))
     d.add_argument("--seed", type=int, required=True)
     d.add_argument("--n", type=int, default=25)
     d.add_argument("--out", type=Path, default=Path("runs/capture-review"))
+    d.add_argument("--since", type=epoch_ms, default=0.0)
     c = sub.add_parser("checks")
     c.add_argument("tsv", type=Path)
     args = ap.parse_args()
     if args.cmd == "summary":
-        print(json.dumps(summary(args.root), indent=1))
+        print(json.dumps(summary(args.root, args.since), indent=1))
     elif args.cmd == "sample":
-        print(sample(args.root, args.seed, args.n, args.out))
+        print(sample(args.root, args.seed, args.n, args.out, args.since))
     else:
         print(json.dumps(checks(args.tsv), indent=1))
 

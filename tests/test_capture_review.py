@@ -89,3 +89,12 @@ def test_sample_is_seeded_and_checks_roll_up(tmp_path):
     lo, hi = report["live_phish"]["wilson95"]
     assert 0.09 < lo < 0.10 and 0.90 < hi < 0.91
     assert report["mismatches"] == [{"id": rows[3]["id"], "note": "field hidden behind a modal"}]
+
+
+def test_since_drops_captures_that_started_earlier(tmp_path):
+    write(tmp_path, record("early", "phish", [], started=1_763_700_000_000.0))
+    write(tmp_path, record("late", "phish", [], started=1_763_700_000_000.0 + 60_000))
+    since = cr.epoch_ms("2025-11-21T04:40:30Z")
+    assert since == 1_763_700_030_000.0
+    assert [p.name for p in cr.capture_paths(tmp_path, since)] == ["late.json.gz"]
+    assert cr.summary(tmp_path, since)["captures"] == 1
