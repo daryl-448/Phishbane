@@ -60,7 +60,7 @@ The official split is temporal. Train dates run from 2024-07-02 to 2025-09-08. T
 
 ## Live capture
 
-PhreshPhish cannot show what a page does after load, so U4 crawls live pages. The crawler and the extension inject the same main-world script, `capture/instrument.js`. That script sends each event as a JSON string in the `detail` of a `CustomEvent` named `__antiphish` on `window`. It uses the `dispatchEvent` it saved before page scripts ran. The crawler forwards these events to Python through a Playwright binding. The extension's content script will listen for the same event.
+PhreshPhish cannot show what a page does after load, so U4 crawls live pages. The crawler and the extension inject the same main-world script, `capture/instrument.js`. That script sends each event as a JSON string in the `detail` of a `CustomEvent` named `__antiphish` on `window`. It uses the `dispatchEvent` it saved before page scripts ran. The crawler forwards these events to Python through a `console.debug` call that it saved before page scripts ran. A Playwright binding would not work, because Playwright returns each binding result through the page's global `eval`, which `instrument.js` counts. The extension's content script will listen for the same event.
 
 ### Capture protocol
 
@@ -70,7 +70,7 @@ The crawler treats phish and benign tasks the same way, so that its own actions 
 2. Load the URL. Wait for `load` at most 15 s after `DOMContentLoaded`, and then wait 3 s more.
 3. Take snapshot `loaded`, with a screenshot.
 4. Move the mouse across the page, scroll down 400 px and back, and wait 1 s. If a visible credential field appeared after `loaded`, take snapshot `credential`.
-5. Click the first visible credential field. Identifier fields come before the other kinds, and the top document comes before frames. Wait 1 s. Take snapshot `focus`, with a screenshot.
+5. Click the first visible credential field. Identifier fields come before the other kinds, and the top document comes before frames. If the field's path no longer matches, use its id and then its name. Wait 1 s. Take snapshot `focus`, with a screenshot.
 6. Type a synthetic value of the field's kind, with 60 to 120 ms between keys. Wait 2 s. Take snapshot `typed`.
 7. Wait 1 s, so that the last `counts` event arrives, and close the context.
 
@@ -97,10 +97,13 @@ A credential field is an `input` of one of four kinds. `instrument.js` holds the
 | `listed_at` | float | Epoch ms when a feed first listed the URL, or when the crawler made the task |
 | `rank` | int or null | The Tranco rank of the benign site |
 | `parent` | str or null | The `task_id` of the homepage that a benign task came from |
+| `tranco_list` | str or null | The Tranco list of a benign task, `GQ9JK` |
 | `state` | str | `queued`, `running`, `done`, or `failed` |
 | `attempts` | int | How many times the crawler claimed the task |
 
-`Capture` is one file `captures/<YYYY-MM-DD>/<task_id>.json.gz`, dated by the UTC start time. Its screenshots sit next to it as `<task_id>-<trigger>.jpg`. The crawler writes the JSON file last and renames it into place, so a capture exists only when its JSON file does.
+The table also keeps each task's `outcome`, `started_at`, `finished_at`, and `record` path. A `sightings` table keeps the first time each source listed each URL.
+
+`Capture` is one file `captures/<YYYY-MM-DD>/<task_id>.json.gz`, dated by the UTC start time. Its screenshots sit next to it as `<task_id>-<trigger>.jpg`. The crawler writes the JSON file last and renames it into place, so a capture exists only when its JSON file does. A crash is retried once, and only the last crash writes a record. Before writing, the crawler replaces each value it typed with `[typed]`, everywhere in the record, the HTML and request URLs included. That covers the whole value, its percent-encoding, and each prefix of 6 or more characters of a value that is not all digits. So a page that echoes or sends the value leaves the marker in the record.
 
 | Field | Meaning |
 | --- | --- |
@@ -123,12 +126,12 @@ An event is `{t, src, doc, type, ...}`. `t` is epoch ms. `src` is `page` or `cra
 | --- | --- |
 | `doc_start` | `instrument.js` is installed. Has `url`, `top`, and `referrer`. |
 | `dom_ready`, `load`, `pagehide` | Document lifecycle |
-| `credential_field` | A credential field is first present, and again when a hidden one first becomes visible. Has `path`, `kind`, `visible`, `via` (`parse` or `mutation`), and the input's `type`, `name`, `id`, and `autocomplete`. |
+| `credential_field` | A credential field is first present, and again when a hidden one first becomes visible. Has `path`, `kind`, `visible`, `via` (`parse` or `mutation`), and the input's `input_type`, `name`, `id`, and `autocomplete`. |
 | `focus` | Focus enters an input. Has `path`, `credential`, and `kind`. |
 | `input` | An input event on a credential field. Has `path`, `kind`, and `length`, never the value. |
 | `submit` | A form submits, by event or by a `submit()` call. Has `action`, `method`, and `via`. |
 | `mutations` | Counts of added nodes, removed nodes, attribute changes, and added forms, inputs, iframes, and scripts, over at most 250 ms |
-| `api_first` | The first call of a wrapped API in this document. Has `api`. |
+| `api_first` | The first call of a wrapped API in this document. Has `api` and its `category`. |
 | `counts` | Cumulative calls of each wrapped API. Sent when the counts changed, at most once per second, and before each `credential_field`, `focus`, `input`, and `submit` event. |
 
 Crawler events are `goto`, `response`, `nav`, `settled`, `mouse`, `click`, `type`, `snapshot`, and `end`.
