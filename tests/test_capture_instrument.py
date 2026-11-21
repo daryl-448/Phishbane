@@ -109,3 +109,10 @@ def test_events_from_frames_are_not_top(load):
     docs = s.current_docs()
     for e in fields:
         assert sum(f.locator("css=" + e["path"]).count() for f in docs[e["doc"]]) == 1
+
+
+def test_submit_by_event_and_by_call(load, capture_server):
+    events = doc_events(load("submit.html"), "/submit.html")
+    submits = [(e["via"], e["action"], e["method"]) for e in events if e["type"] == "submit"]
+    assert submits == [("event", f"{capture_server.url}/submit", "post"), ("call", f"{capture_server.url}/collect", "get")]
+    assert last_counts(events)["form.submit"] == 1

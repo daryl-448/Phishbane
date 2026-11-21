@@ -1,0 +1,15 @@
+<!doctype html>
+<html><head><title>Submit</title></head>
+<body>
+<form id="a" method="post" action="/submit"><input name="action" value="clobber"></form>
+<form id="b" method="get" action="/collect" target="sink"></form>
+<iframe name="sink"></iframe>
+<script>
+addEventListener('load', () => {
+  const a = document.getElementById('a');
+  a.addEventListener('submit', (e) => e.preventDefault());
+  a.requestSubmit();
+  HTMLFormElement.prototype.submit.call(document.getElementById('b'));
+});
+</script>
+</body></html>
