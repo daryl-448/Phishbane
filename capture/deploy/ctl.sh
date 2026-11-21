@@ -10,7 +10,7 @@ set -euo pipefail
 
 HOST=${LIVECAPTURE_HOST:-root@u4.invalid}
 ROOT=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
-PY="cd /opt/anti-phish/capture && runuser -u capture -- env PLAYWRIGHT_BROWSERS_PATH=/var/lib/livecapture/ms-playwright /var/lib/livecapture/venv/bin/python -m livecapture"
+PY="cd /opt/anti-phish/capture && runuser -u capture -- env PLAYWRIGHT_BROWSERS_PATH=/opt/anti-phish/ms-playwright /opt/anti-phish/venv/bin/python -m livecapture"
 TRANCO="$ROOT/data/brands/raw/tranco-5eb0b33de1e2.gz" # list GQ9JK, as scripts/build_brands.py fetched it
 
 case ${1:-} in

@@ -7,8 +7,8 @@ Wants=network-online.target
 User=capture
 Group=capture
 WorkingDirectory=/opt/anti-phish/capture
-Environment=PLAYWRIGHT_BROWSERS_PATH=/var/lib/livecapture/ms-playwright
-ExecStart=/var/lib/livecapture/venv/bin/python -m livecapture run --data /srv/capture
+Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/anti-phish/ms-playwright
+ExecStart=/opt/anti-phish/venv/bin/python -m livecapture run --data /srv/capture
 Restart=always
 RestartSec=30
 TimeoutStopSec=120
@@ -19,6 +19,10 @@ ProtectSystem=strict
 ReadWritePaths=/srv/capture /var/lib/livecapture
 ProtectHome=yes
 PrivateTmp=yes
+# Feeds list URLs that anyone can submit. Keep pages away from loopback, the droplet's metadata service at
+# 169.254.169.254, and private networks. 0.0.0.0 reaches loopback on Linux. The DNS stub stays reachable.
+IPAddressDeny=0.0.0.0/8 127.0.0.0/8 ::1/128 169.254.0.0/16 fe80::/10 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7
+IPAddressAllow=127.0.0.53/32 127.0.0.54/32
 
 [Install]
 WantedBy=multi-user.target

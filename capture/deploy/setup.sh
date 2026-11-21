@@ -6,8 +6,8 @@ set -euo pipefail
 CODE=/opt/anti-phish/capture
 DATA=/srv/capture
 HOME_DIR=/var/lib/livecapture
-ENVS=(UV_PROJECT_ENVIRONMENT="$HOME_DIR/venv" UV_CACHE_DIR="$HOME_DIR/uv-cache" UV_PYTHON_DOWNLOADS=never
-	PLAYWRIGHT_BROWSERS_PATH="$HOME_DIR/ms-playwright")
+# The virtual environment and the browser belong to root, so a browser escape running as capture cannot change them.
+ENVS=(UV_PROJECT_ENVIRONMENT=/opt/anti-phish/venv UV_PYTHON_DOWNLOADS=never PLAYWRIGHT_BROWSERS_PATH=/opt/anti-phish/ms-playwright)
 
 # 2 GB of swap, because one Chromium page can need more than the 1 GB of RAM.
 if ! swapon --show=NAME --noheadings | grep -qx /swapfile; then
@@ -37,10 +37,11 @@ install -d -o capture -g capture "$HOME_DIR" "$DATA" "$DATA/feeds" "$DATA/feeds/
 # Playwright's bundled Node needs libatomic, which the minimal Ubuntu image lacks.
 dpkg -s libatomic1 >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y -q libatomic1
 
-# The code stays owned by root, so a compromised browser running as capture cannot change it.
-runuser -u capture -- env "${ENVS[@]}" /usr/local/bin/uv sync --frozen --no-dev --project "$CODE"
-env "${ENVS[@]}" DEBIAN_FRONTEND=noninteractive "$HOME_DIR/venv/bin/playwright" install-deps chromium
-runuser -u capture -- env "${ENVS[@]}" "$HOME_DIR/venv/bin/playwright" install --no-shell chromium
+env "${ENVS[@]}" /usr/local/bin/uv sync --frozen --no-dev --project "$CODE"
+env "${ENVS[@]}" DEBIAN_FRONTEND=noninteractive /opt/anti-phish/venv/bin/playwright install-deps chromium
+env "${ENVS[@]}" /opt/anti-phish/venv/bin/playwright install --no-shell chromium
+# Earlier deploys kept these in the capture user's home.
+rm -rf "$HOME_DIR/venv" "$HOME_DIR/ms-playwright" "$HOME_DIR/uv-cache"
 
 # Ubuntu 24.04 blocks unprivileged user namespaces, which the Chromium sandbox needs. Allow them for the
 # Playwright Chromium binary only, as Ubuntu's own /etc/apparmor.d/chrome does for Google Chrome.
@@ -48,7 +49,7 @@ cat >/etc/apparmor.d/livecapture-chrome <<PROFILE
 abi <abi/4.0>,
 include <tunables/global>
 
-profile livecapture-chrome $HOME_DIR/ms-playwright/chromium-*/chrome-linux*/chrome flags=(unconfined) {
+profile livecapture-chrome /opt/anti-phish/ms-playwright/chromium-*/chrome-linux*/chrome flags=(unconfined) {
   userns,
   include if exists <local/livecapture-chrome>
 }
