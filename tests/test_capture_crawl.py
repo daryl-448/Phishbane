@@ -2,6 +2,10 @@
 
 import gzip
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
 from livecapture.crawl import capture, pick_fields, write_capture
@@ -59,3 +63,20 @@ def test_pick_fields_puts_identifiers_then_top_document_first():
     ]
     picked = [(e["doc"], e["path"]) for e in pick_fields(events, {"top": [], "frame": []})]
     assert picked == [("top", "i1"), ("top", "i2"), ("frame", "f1"), ("top", "p1")]
+
+
+def test_hung_renderer_ends_as_timeout(capture_server):
+    """A page that loops forever blocks page.content(), which has no timeout. The watchdog kills the browser."""
+    code = f"""
+from livecapture import crawl
+from livecapture.taskdb import new_task
+crawl.CAPTURE_S, crawl.WATCHDOG_GRACE_S = 8, 3
+with crawl.Browser() as b:
+    cap = crawl.capture(b, new_task({capture_server.url + "/hang.html"!r}, "phish", "x", "feed", 1.0), sources=[], code_version="t")
+    print(cap.outcome, b.dead, cap.record["error"], cap.record["finished_at"] - cap.record["started_at"])
+"""
+    env = os.environ | {"PYTHONPATH": str(Path(__file__).parent.parent / "capture")}
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60)
+    outcome, dead, *error, ms = out.stdout.split()
+    assert (outcome, dead) == ("timeout", "True"), out.stderr
+    assert " ".join(error).startswith("watchdog killed the browser") and 10_000 < float(ms) < 20_000

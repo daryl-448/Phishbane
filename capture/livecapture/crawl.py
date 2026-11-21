@@ -67,21 +67,20 @@ def now_ms() -> float:
 
 
 class Browser:
-    """One Chromium process, relaunched by the service after a crash and every 50 captures."""
+    """One Playwright driver and one Chromium process. The service replaces it after a crash and every 50 captures."""
 
     def __init__(self):
         self._pw = sync_playwright().start()
-        self._browser = None
-        self.launch()
-
-    def launch(self) -> None:
-        self._close_browser()
         self._marker = f"--antiphish-browser={uuid.uuid4().hex}"
-        self._browser = self._pw.chromium.launch(
-            channel="chromium",
-            chromium_sandbox=os.environ.get("LIVECAPTURE_SANDBOX", "1") != "0",
-            args=[self._marker, "--disable-blink-features=AutomationControlled"],
-        )
+        try:
+            self._browser = self._pw.chromium.launch(
+                channel="chromium",
+                chromium_sandbox=os.environ.get("LIVECAPTURE_SANDBOX", "1") != "0",
+                args=[self._marker, "--disable-blink-features=AutomationControlled"],
+            )
+        except BaseException:
+            self._pw.stop()
+            raise
         self.dead = False
         self._browser.on("disconnected", lambda _: setattr(self, "dead", True))
         self.version = self._browser.version
@@ -107,20 +106,12 @@ class Browser:
             except OSError:
                 pass
 
-    def _close_browser(self) -> None:
-        if self._browser is not None:
-            try:
-                self._browser.close()
-            except PlaywrightError:
-                pass
-            self._browser = None
-
     def close(self) -> None:
-        self._close_browser()
-        try:
-            self._pw.stop()
-        except Exception:
-            pass
+        for step in (self._browser.close, self._pw.stop):
+            try:
+                step()
+            except Exception:
+                pass
 
     def __enter__(self):
         return self
@@ -185,9 +176,8 @@ class Session:
 
     def _on_navigated(self, frame) -> None:
         if frame == self.page.main_frame:
-            t = now_ms()
-            self.navigations.append({"t": t, "url": frame.url[:MAX_URL]})
-            self.crawler("nav", url=frame.url[:MAX_URL])
+            event = self.crawler("nav", url=frame.url[:MAX_URL])
+            self.navigations.append({"t": event["t"], "url": event["url"]})
 
     def crawler(self, type: str, **fields) -> dict:
         event = {"t": now_ms(), "src": "crawler", "doc": None, "type": type, **fields}
@@ -308,7 +298,7 @@ class _Protocol:
         """Milliseconds a step may take, capped by the capture deadline."""
         now = time.monotonic()
         if now >= self.deadline:
-            raise _Deadline
+            raise _Deadline(f"capture passed {CAPTURE_S} s")
         end = min(self.deadline, until) if until else self.deadline
         return max(1.0, min(seconds, end - now) * 1000)
 
@@ -421,7 +411,13 @@ class _Protocol:
 def capture(browser: Browser, task: Task, *, sources: list[str], code_version: str, stop=lambda: False, rng=None) -> Capture:
     """Run the protocol on one task. Raises Abandoned when stop() turns true; any other failure is the outcome."""
     started = now_ms()
-    watchdog = threading.Timer(CAPTURE_S + WATCHDOG_GRACE_S, browser.kill)
+    fired = threading.Event()
+
+    def bite():
+        fired.set()
+        browser.kill()
+
+    watchdog = threading.Timer(CAPTURE_S + WATCHDOG_GRACE_S, bite)
     watchdog.daemon = True
     watchdog.start()
     proto = None
@@ -433,6 +429,8 @@ def capture(browser: Browser, task: Task, *, sources: list[str], code_version: s
     except Exception as e:
         late = proto is not None and time.monotonic() >= proto.deadline
         outcome, error = ("timeout" if late else "crashed"), _message(e) or type(e).__name__
+        if fired.is_set():
+            error = f"watchdog killed the browser after {CAPTURE_S + WATCHDOG_GRACE_S} s"
     finally:
         watchdog.cancel()
         if proto is not None:
