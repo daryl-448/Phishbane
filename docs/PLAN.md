@@ -130,10 +130,17 @@ SpecularNet does not beat stage 1 on PhreshPhish, so it stays out of the extensi
 
 ## U4. Live capture
 
-- [ ] `capture/instrument.js`: one main-world script that wraps the PhishTrace API set, observes DOM mutations, and logs timestamped events. The crawler and the extension inject the same file.
-- [ ] A Playwright crawler that loads each URL in a fresh context. It records the event timeline, the HTML at each credential event, and a screenshot. It types synthetic values only.
-- [ ] Feeds: phish from a public feed, polled every few minutes. Benign from deep pages of Tranco-ranked sites, so that benign pages are not mostly homepages. Include small benign pages such as sign-in and error pages, because stage 1's trees lean on `html_length` and PhreshPhish has almost no small benign pages (U3).
-- **Verified when** one week of captures exists and a sample of timelines is checked by hand.
+The crawler runs on a DigitalOcean droplet in SFO2 with 1 vCPU, 1 GB of RAM, a 25 GB disk, and Ubuntu 24.04. The droplet has a datacenter IP. Phish kits that cloak against hosting networks show such an IP a decoy page, and the hand check measures how often that happens.
+
+- [ ] `capture/instrument.js`: one main-world script that wraps a registry of browser APIs after PhishTrace, observes DOM mutations, and emits timestamped events. The crawler and the extension inject the same file. The PhishTrace PDF did not load on 2026-11-21, so the registry follows the API categories in [related-work.md](related-work.md), not the paper's list of 24.
+- [ ] `capture/livecapture/`: a Playwright crawler that loads each task in a fresh browser context and follows one fixed protocol for both classes. [DESIGN.md](DESIGN.md) gives the protocol and the record format under "Live capture". The crawler types a synthetic value into one credential field. It never submits a form and never presses Enter.
+- [ ] Feeds. Phish come from the OpenPhish community feed and the phishunt.io feed, polled every 5 minutes. From the droplet, PhishTank returned 403, and PhishStats returned 404 and 522. A benign task starts from a homepage drawn from the Tranco top 100,000. Each homepage adds three tasks on the same site: a random deep link, a sign-in link if the page has one, and a random path that should return a not-found page. The sign-in and not-found pages are the small benign pages that PhreshPhish lacks (U3).
+- [ ] `capture/deploy/`: an idempotent setup script for the droplet, a systemd unit, and a pull script that copies captures into `data/captures/`.
+- **Verified when** all three checks below pass. This gate was written before the first capture.
+  1. The droplet has captured for 7 days. Both classes have captures on every day, and no gap between two captures is longer than 2 hours.
+  2. A seeded script draws 25 phish and 25 benign captures from the week. For each, a hand check finds that the `loaded` screenshot matches the saved HTML, that every credential field visible in a screenshot has a `credential_field` event, that the crawler's `click` comes before the first `input` event, and that no typed value appears in the record. The check lists every mismatch.
+  3. The report gives capture counts by class and kind, the outcome mix, the share of the 25 phish that show a live phishing page with a Wilson interval, and the median delay from the first feed listing to the capture.
+- **What one week can settle.** To see 3 expected false positives, an FPR of 1e-4 needs about 30,000 benign pages, and an FPR of 1e-3 needs about 3,000. We guess 15 to 25 s per capture on 1 vCPU, which is 3,500 to 5,500 captures a day for both classes together. If the week gives fewer than 30,000 benign captures, U4 cannot settle the stage-1 operating point at 1e-4 (see Open decisions). Then the droplet must grow or run longer.
 
 ## U5. Event-driven risk model
 
@@ -152,6 +159,5 @@ SpecularNet does not beat stage 1 on PhreshPhish, so it stays out of the extensi
 ## Open decisions for the operator
 
 - **Which operating point defines stage 1 (deferred to U5).** `url_html_dom_trees` wins at test FPRs of 1e-3 and 1e-2. At 1e-4 and in AP at 0.05% the test cannot separate it from `url_html`, and its point estimates are lower. If the extension blocks on stage 1 alone at 1e-4, `url_html` is the safer stage 1. If stage 1 mostly decides which pages reach stage 2, the pick is better. Nothing before U5 depends on the choice. `scripts/train_stage1.py` writes both runs, and U5 can read both scores. U4's benign captures decide it: they give more benign pages than the 90,262 that cannot resolve 1e-4, and they include the small pages that PhreshPhish lacks. In the extension the threshold is a setting. The stage-1 model can be a build-time switch, at the cost of a second weight file whose size is not measured.
-- **Where the crawler runs.** U4 loads live phishing pages. It needs an isolated machine or VM and a network path other than your home IP.
-- **Which phish feed to use.** OpenPhish community and PhishTank are free. APWG eCrime eXchange is what PhishTrace used, and it needs membership.
+- **Whether to join APWG eCrime eXchange.** U4 uses the free OpenPhish community and phishunt.io feeds. PhishTrace used eCX, which needs membership.
 - **How to measure everyday-browsing FPR.** PhreshPhish benign pages are a proxy. A local, opt-in replay of real browsing history would measure it directly, but that data must never leave the machine.

@@ -57,3 +57,78 @@ The official split is temporal. Train dates run from 2024-07-02 to 2025-09-08. T
 | `dom_keys`, `dom_counts` | list of uint32 | The page's bag of DOM path n-grams. A key is `murmurhash3_32` of an n-gram, and its count is how often the n-gram occurs. An n-gram is a node's token, `parent>token`, or `grandparent>parent>token`, with `^` for a missing ancestor. An element's token is its tag, a comment's token is `#comment`, and each attribute is a child token `@name`. Text nodes are skipped. |
 
 `Scores` is one file `runs/<model>/scores-{val,test}.parquet` with columns `sha256, score`. `scripts/evaluate.py` reads only `Scores` and labels. Every model, from stage 1 to the full cascade, is compared by writing a `Scores` file.
+
+## Live capture
+
+PhreshPhish cannot show what a page does after load, so U4 crawls live pages. The crawler and the extension inject the same main-world script, `capture/instrument.js`. That script sends each event as a JSON string in the `detail` of a `CustomEvent` named `__antiphish` on `window`. It uses the `dispatchEvent` it saved before page scripts ran. The crawler forwards these events to Python through a Playwright binding. The extension's content script will listen for the same event.
+
+### Capture protocol
+
+The crawler treats phish and benign tasks the same way, so that its own actions are not a label signal.
+
+1. Open a fresh browser context. The viewport is 1280 by 800, the locale is `en-US`, and the user agent has no `Headless`. Downloads are refused, and permission prompts are denied.
+2. Load the URL. Wait for `load` at most 15 s after `DOMContentLoaded`, and then wait 3 s more.
+3. Take snapshot `loaded`, with a screenshot.
+4. Move the mouse across the page, scroll down 400 px and back, and wait 1 s. If a visible credential field appeared after `loaded`, take snapshot `credential`.
+5. Click the first visible credential field. Identifier fields come before the other kinds, and the top document comes before frames. Wait 1 s. Take snapshot `focus`, with a screenshot.
+6. Type a synthetic value of the field's kind, with 60 to 120 ms between keys. Wait 2 s. Take snapshot `typed`.
+7. Wait 1 s, so that the last `counts` event arrives, and close the context.
+
+The crawler never submits a form and never presses Enter. Navigation stops at 30 s, and a whole capture stops at 90 s.
+
+A credential field is an `input` of one of four kinds. `instrument.js` holds the exact rule.
+
+- `password`: the type is `password`.
+- `identifier`: the type is `email` or `tel`, the `autocomplete` names a username, email, or phone, or the name, id, placeholder, or label of a text input names a user, login, email, account, or phone.
+- `otp`: the `autocomplete` is `one-time-code`, or the field names a one-time code or PIN.
+- `card`: the `autocomplete` starts with `cc-`, or the field names a card number, CVV, or CVC.
+
+### Capture shapes
+
+`CaptureTask` is one row of the crawler's task table, `state/tasks.sqlite` on the droplet.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `task_id` | str | The first 16 hex characters of the SHA-256 of `url` |
+| `url` | str | The URL to load |
+| `label` | str | `phish` or `benign`. A phish label is the feed's claim, not a checked label. |
+| `source` | str | `openphish`, `phishunt`, or `tranco`: the first source that listed the URL |
+| `kind` | str | `feed` for phish. `home`, `deep`, `login`, or `notfound` for benign. |
+| `listed_at` | float | Epoch ms when a feed first listed the URL, or when the crawler made the task |
+| `rank` | int or null | The Tranco rank of the benign site |
+| `parent` | str or null | The `task_id` of the homepage that a benign task came from |
+| `state` | str | `queued`, `running`, `done`, or `failed` |
+| `attempts` | int | How many times the crawler claimed the task |
+
+`Capture` is one file `captures/<YYYY-MM-DD>/<task_id>.json.gz`, dated by the UTC start time. Its screenshots sit next to it as `<task_id>-<trigger>.jpg`. The crawler writes the JSON file last and renames it into place, so a capture exists only when its JSON file does.
+
+| Field | Meaning |
+| --- | --- |
+| `schema` | 1 |
+| `task` | The `CaptureTask` columns except `state` and `attempts`, plus `sources`, every source that listed the URL before the capture |
+| `crawler` | `code_version` (the git commit of the deployed code), `browser_version`, `user_agent`, and `viewport` |
+| `started_at`, `finished_at` | Epoch ms |
+| `outcome` | `loaded`, `nav_error`, `timeout`, or `crashed` |
+| `error` | The error text, or null |
+| `response` | The status, URL, and selected headers of the last main-frame document response, or null |
+| `navigations` | `{t, url}` for each main-frame navigation |
+| `requests` | `{t, url, method, type, status}` for each request, at most 1,000 |
+| `events` | Page and crawler events in arrival order |
+| `snapshots` | `{t, trigger, url, html_sha256, screenshot}`, where `trigger` is `loaded`, `credential`, `focus`, or `typed`, and `screenshot` is a file name or null |
+| `html` | A map from `html_sha256` to the HTML, so an unchanged page is stored once |
+
+An event is `{t, src, doc, type, ...}`. `t` is epoch ms. `src` is `page` or `crawler`. `doc` is a random id for each document that `instrument.js` runs in, and it is null for crawler events.
+
+| Page event | Meaning |
+| --- | --- |
+| `doc_start` | `instrument.js` is installed. Has `url`, `top`, and `referrer`. |
+| `dom_ready`, `load`, `pagehide` | Document lifecycle |
+| `credential_field` | A credential field is first present, and again when a hidden one first becomes visible. Has `path`, `kind`, `visible`, `via` (`parse` or `mutation`), and the input's `type`, `name`, `id`, and `autocomplete`. |
+| `focus` | Focus enters an input. Has `path`, `credential`, and `kind`. |
+| `input` | An input event on a credential field. Has `path`, `kind`, and `length`, never the value. |
+| `submit` | A form submits, by event or by a `submit()` call. Has `action`, `method`, and `via`. |
+| `mutations` | Counts of added nodes, removed nodes, attribute changes, and added forms, inputs, iframes, and scripts, over at most 250 ms |
+| `api_first` | The first call of a wrapped API in this document. Has `api`. |
+| `counts` | Cumulative calls of each wrapped API. Sent when the counts changed, at most once per second, and before each `credential_field`, `focus`, `input`, and `submit` event. |
+
+Crawler events are `goto`, `response`, `nav`, `settled`, `mouse`, `click`, `type`, `snapshot`, and `end`.
