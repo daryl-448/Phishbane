@@ -80,3 +80,13 @@ with crawl.Browser() as b:
     outcome, dead, *error, ms = out.stdout.split()
     assert (outcome, dead) == ("timeout", "True"), out.stderr
     assert " ".join(error).startswith("watchdog killed the browser") and 10_000 < float(ms) < 20_000
+
+
+def test_click_finds_a_field_whose_path_went_stale(browser, capture_server):
+    task = new_task(f"{capture_server.url}/stale_path.html", "benign", "tranco", "home", 1.0)
+    rec = capture(browser, task, sources=[], code_version="test").record
+    field = next(e for e in rec["events"] if e["type"] == "credential_field")
+    click = next(e for e in rec["events"] if e["type"] == "click")
+    assert field["via"] == "parse" and click["selector"] == 'css=input[id="contact-email"]' and "error" not in click
+    assert any(e["type"] == "input" for e in rec["events"])
+    assert [s["trigger"] for s in rec["snapshots"]] == ["loaded", "focus", "typed"]

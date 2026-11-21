@@ -1,0 +1,12 @@
+<!doctype html>
+<html><head><title>Contact</title></head>
+<body>
+<div id="main"><form id="contact"><input type="text" id="contact-email" name="email"></form></div>
+<script>
+  // After load the page inserts nodes before the form, as Blogger does, so a path taken at parse time goes stale.
+  addEventListener('load', () => {
+    const main = document.getElementById('main');
+    for (let i = 0; i < 3; i++) main.insertBefore(document.createElement('div'), main.firstChild);
+  });
+</script>
+</body></html>

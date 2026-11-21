@@ -228,6 +228,16 @@ def pick_fields(events: list[dict], live_docs) -> list[dict]:
     return sorted(fields, key=lambda e: (e.get("kind") != "identifier", not top.get(e.get("doc"), False)))
 
 
+def _selectors(field_event: dict) -> list[str]:
+    """The reported path, then the field's id, then its name. Pages insert nodes after the report, which can leave
+    the path pointing at another element or at none."""
+    out = ["css=" + field_event["path"]]
+    for attr in ("id", "name"):
+        if field_event.get(attr):
+            out.append(f"css=input[{attr}={json.dumps(field_event[attr])}]")
+    return out
+
+
 def synthetic(kind: str, input_type: str | None, rng: random.Random) -> str:
     if kind == "identifier":
         if input_type in ("tel", "number"):
@@ -380,15 +390,19 @@ class _Protocol:
     def click(self) -> dict | None:
         docs = self.s.current_docs()
         for field_event in pick_fields(self.s.events, docs)[:3]:
-            selector = "css=" + field_event["path"]
-            frame = next((f for f in docs[field_event["doc"]] if f.locator(selector).count() == 1), None)
-            if frame is None:
-                continue
-            event = self.s.crawler(
-                "click", path=field_event["path"], kind=field_event["kind"], field_doc=field_event["doc"], frame=frame.url[:MAX_URL]
+            found = next(
+                ((f, sel) for sel in _selectors(field_event) for f in docs[field_event["doc"]] if f.locator(sel).count() == 1),
+                None,
             )
+            event = self.s.crawler(
+                "click", path=field_event["path"], kind=field_event["kind"], field_doc=field_event["doc"],
+                frame=found[0].url[:MAX_URL] if found else None, selector=found[1] if found else None,
+            )
+            if found is None:
+                event["error"] = "field not found"
+                continue
             try:
-                frame.locator(selector).click(timeout=self.left(3))
+                found[0].locator(found[1]).click(timeout=self.left(3))
                 return field_event
             except PlaywrightError as e:
                 event["error"] = _message(e)
