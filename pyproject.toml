@@ -19,6 +19,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "playwright==1.65.2",
     "pytest>=9.2.0",
 ]
 
@@ -31,4 +32,4 @@ packages = ["antiphish"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["scripts"]
+pythonpath = ["scripts", "capture"]
