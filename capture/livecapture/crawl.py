@@ -427,6 +427,8 @@ def capture(browser: Browser, task: Task, *, sources: list[str], code_version: s
     except Abandoned:
         raise
     except Exception as e:
+        if stop():  # the browser died with the service, as when systemd signals the whole cgroup
+            raise Abandoned from e
         late = proto is not None and time.monotonic() >= proto.deadline
         outcome, error = ("timeout" if late else "crashed"), _message(e) or type(e).__name__
         if fired.is_set():
