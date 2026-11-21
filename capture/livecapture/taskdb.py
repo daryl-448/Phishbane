@@ -11,6 +11,8 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from .feeds import POLL_S
+
 MAX_ATTEMPTS = 2
 
 SCHEMA = """
@@ -134,12 +136,18 @@ class TaskDB:
         return added
 
     def claim(self, task_id: str | None = None) -> Task | None:
-        """Mark the next task running: queued phish newest first, then benign oldest first. With task_id, that task."""
+        """Mark the next task running: queued phish newest poll round first, then benign oldest first. With task_id,
+        that task. Within a round the feeds take turns, so a backlog from one feed cannot hold back the other."""
         with self._tx():
             if task_id is None:
                 row = self.db.execute(
-                    "SELECT * FROM tasks WHERE state = 'queued' ORDER BY label = 'phish' DESC,"
-                    " CASE WHEN label = 'phish' THEN -listed_at ELSE listed_at END, rowid LIMIT 1"
+                    "SELECT * FROM (SELECT *, rowid AS rid, CAST(listed_at / :round AS INTEGER) AS round,"
+                    " ROW_NUMBER() OVER (PARTITION BY label, CAST(listed_at / :round AS INTEGER), source"
+                    " ORDER BY listed_at DESC, rowid) AS turn FROM tasks) WHERE state = 'queued'"
+                    " ORDER BY label = 'phish' DESC, CASE WHEN label = 'phish' THEN -round ELSE 0 END,"
+                    " CASE WHEN label = 'phish' THEN turn ELSE 0 END,"
+                    " CASE WHEN label = 'phish' THEN -listed_at ELSE listed_at END, rid LIMIT 1",
+                    {"round": POLL_S * 1000},
                 ).fetchone()
             else:
                 row = self.db.execute("SELECT * FROM tasks WHERE task_id = ?", (task_id,)).fetchone()

@@ -37,6 +37,18 @@ def test_claim_order_newest_phish_then_oldest_benign(tmp_path):
     assert order == ["https://new.test/", "https://old.test/", "https://b2.test/", "https://b1.test/"]
 
 
+def test_feeds_take_turns_within_a_poll_round(tmp_path):
+    db = db_at(tmp_path)
+    db.enqueue([phish(f"https://o{i}.test/", 10_000) for i in range(3)], seen_at=10_000)
+    db.enqueue([new_task(f"https://h{i}.test/", "phish", "phishunt", "feed", 11_000) for i in range(2)], seen_at=11_000)
+    db.enqueue([phish("https://next-round.test/", 400_000)], seen_at=400_000)
+    order = []
+    while (t := db.claim()) is not None:
+        order.append(t.url)
+    assert order == ["https://next-round.test/", "https://h0.test/", "https://o0.test/", "https://h1.test/",
+                     "https://o1.test/", "https://o2.test/"]
+
+
 def test_crash_retries_once_then_fails(tmp_path):
     db = db_at(tmp_path)
     db.enqueue([phish("https://a.test/", 1)], seen_at=1)
