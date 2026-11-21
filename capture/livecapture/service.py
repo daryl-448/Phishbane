@@ -113,14 +113,15 @@ def poll(db: TaskDB, paths: Paths, source: str, feed: feeds.Feed) -> None:
         log.warning("feed %s failed: %s", source, e)
         db.polled(source, at, ok=False, error=str(e)[:500])
         return
+    listed = len(urls)
     if feed.new_only:
         previous = feeds.latest_snapshot(paths.feeds / source)
         old = set(urls if previous is None else feed.parse(previous.decode("utf-8", "replace")))
         urls = [u for u in urls if u not in old]
     feeds.save_snapshot(paths.feeds / source, content, datetime.now(timezone.utc))
     added = db.enqueue([new_task(u, "phish", source, "feed", at) for u in urls], seen_at=at)
-    db.polled(source, at, ok=True, urls=len(urls))
-    log.info("feed %s: %d urls, %d new", source, len(urls), added)
+    db.polled(source, at, ok=True, urls=listed)
+    log.info("feed %s: %d urls, %d new", source, listed, added)
 
 
 def serve(data: Path, *, phish_feeds=feeds.PHISH_FEEDS, benign_queue=BENIGN_QUEUE) -> int:

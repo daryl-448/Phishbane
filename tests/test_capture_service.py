@@ -104,6 +104,7 @@ def test_a_growing_list_queues_only_its_new_entries(tmp_path):
     body.write_text("old-1.test\nold-2.test\n")
     service.poll(db, paths, "certpl", feed)
     assert db.summary()["queue"]["total"] == 0 and len(list((paths.feeds / "certpl").iterdir())) == 1
+    assert db.summary()["feeds"]["certpl"]["urls"] == 2
     body.write_text("old-1.test\nnew.test\nold-2.test\n")
     service.poll(db, paths, "certpl", feed)
     service.poll(db, paths, "certpl", feed)
