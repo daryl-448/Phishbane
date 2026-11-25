@@ -22,12 +22,14 @@ This plan orders the work toward the research question in [DESIGN.md](DESIGN.md)
 | U4 | Live capture: an instrumentation script, a crawler, and a daily feed | none | U1, U2, U3 |
 | U5 | Event-driven risk model on captured timelines | U2, U4 | none |
 | U6 | MV3 browser extension built from the same scripts and models | U2, U5 | none |
-| C1 | Crypto slices of the PhreshPhish benchmark, by a frozen rule | none | U5, C4 |
-| C2 | Unchanged stage 1 on public crypto scam datasets | C1 | U5, C4 |
-| C3 | A crypto model on val, if C2 finds a gap | C2 | U5, C4, C5 |
+| C1 | Crypto slices of the PhreshPhish benchmark, by a frozen rule | none | C4 |
+| C2 | Unchanged stage 1 on public crypto scam datasets | C1 | C4 |
+| C3 | A crypto model on val, if C2 finds a gap | C2's go | C4, C5 |
 | C4 | Capture protocol version 2: wallet-secret fields, a wallet hook, and a stub wallet (code only) | none | C1, C2, C3 |
 | C5 | A crypto capture week | C4, U4's gate | C3 |
-| C6 | Event-driven risk on crypto timelines, the answer to the second question | C3, C5, U5 | U6 |
+| C6 | Event-driven risk on crypto timelines, the answer to the second question | C3's pick or C2's no-go, C5, U5 | U6 |
+
+C1 to C5 can also run while U5 does. U5's row is left as written.
 
 U4 should start early. Phishing pages go offline within hours, so the live dataset grows only as fast as we collect. A test set that is weeks newer than the training set needs weeks of collection.
 
@@ -198,49 +200,51 @@ Three rules hold for every C unit.
 ### C1. Crypto slices of PhreshPhish
 
 - Depends on: nothing.
-- Files: `antiphish/crypto.py` (new), `scripts/evaluate.py`, `tests/test_crypto.py` (new), `tests/test_evaluate.py`, `runs/report.md`.
+- Files: `antiphish/crypto.py` (new), `scripts/evaluate.py`, `tests/test_crypto.py` (new), `tests/test_evaluate.py`, `runs/report.md`, and the tracked `runs/*/report.json` that `scripts/evaluate.py` rewrites.
 - [ ] Freeze the `crypto` rule in `antiphish/crypto.py` and commit it with this gate before any score is read. A phish row is `crypto` when its target names a crypto brand, or when its title and text hold 2 or more distinct crypto terms. A benign row uses the text rule only.
 - [ ] Add `crypto` slices to `scripts/evaluate.py`. They compare crypto phish with the other phish, and they give the FPR on crypto benign pages.
 - [ ] Report `url_html` and `url_html_dom_trees` on those slices. This is one read of test scores.
 - **Verified when** `runs/report.md` gives TPR on crypto phish and on the other phish at test FPRs of 1e-3 and 1e-4, with intervals that resample benign pages, and the crypto benign FPR at the val thresholds.
-- **What it can settle.** Measured on 2026-11-25 from labels only, test holds 12,493 phish with a crypto-brand target, of 76,800. If stage 1 catches them as well as the other phish, the `credential` class needs only the slice, and the C units can focus on the other three classes.
-- **What it cannot settle.** Train labels name a crypto brand on only 87 phish, because 61% of train phish are `other`, so the target rule works on test only. The text rule marks 259 test benign pages as crypto. With that many pages, the crypto FPR cannot be resolved below about 1e-2.
+- **What it can settle.** `scripts/evaluate.py` scores the benchmark lists, not the whole test split. `benchmark/phish.txt` holds 28,476 phish and `benchmark/benign.txt` holds 90,262 benign pages. Measured on 2026-11-25 from labels only, 5,065 of those phish have a crypto-brand target, and 5,321 match either rule. The whole test split has 12,493 crypto-brand phish, but the benchmark dropped most of their near-duplicates: Trezor falls from 4,405 to 1,698. If stage 1 catches the crypto phish as well as the other phish, the `credential` class needs only the slice, and the C units can focus on the other three classes.
+- **What it cannot settle.** Train labels name a crypto brand on only 87 phish, because 61% of train phish are `other`, so the target rule works on test only. The text rule marks 255 benchmark benign pages as crypto. With that many pages, the crypto FPR cannot be resolved below about 1e-2.
 
 ### C2. Unchanged stage 1 on public crypto scam datasets
 
 - Depends on: C1.
-- Files: `scripts/fetch_crypto.py` (new), `scripts/import_pages.py` (new), `antiphish/views.py` (the `threat`, `crypto`, and `subtype` columns), `tests/test_views.py`, `tests/test_import_pages.py` (new), `runs/crypto_zs/`.
+- Files: `scripts/fetch_crypto.py` (new), `scripts/import_pages.py` (new), `scripts/train_stage1.py` (save the fitted models), `scripts/score_pages.py` (new), `antiphish/views.py` (the `threat`, `crypto`, and `subtype` columns), `tests/test_views.py`, `tests/test_import_pages.py` (new), `runs/crypto_zs/`.
 - [ ] Fetch pinned versions of the page datasets in [related-work-crypto.md](related-work-crypto.md). They are ScamFerret's crypto and investment sets, eval and train, and ScamWeb's crypto investment, online investment, and romance pages with its benign set. Add TxPhishScope's OneDrive files if the link still works. Parse their HTML and MHTML, and never execute or follow it.
+- [ ] Split each dataset into a development part and a held-out part before any page is scored. ScamFerret's train set is its development part, and its eval set is held out. ScamWeb's fixed split puts its train and val pages in the development part and its test pages in the held-out part. C2 scores only the development parts. The held-out parts stay unscored until C3 commits its pick, or until C6 when C2 says no-go.
 - [ ] Add `threat`, `crypto`, and `subtype` to `StaticView`, as [DESIGN.md](DESIGN.md) describes. Re-extract the PhreshPhish shards. Check that every earlier column is unchanged in all 33 shards, as U3 did.
-- [ ] Drop each imported page whose registered domain occurs in PhreshPhish train, or whose DOM path n-gram bag nearly matches a train page. Hand-check 50 pairs near the similarity threshold to set it.
-- [ ] Hand-check 20 random imported pages per dataset and class against the dataset's own screenshot.
-- [ ] Score the imported pages with the unchanged `url_html` and `url_html_dom_trees` runs.
-- **Verified when** `runs/crypto_zs/report.md` gives, per dataset and per `threat` class, the scam pages caught and the legitimate crypto pages flagged at stage 1's val thresholds for FPR 1e-3 and 1e-2, with Wilson intervals, and the counts that the deduplication dropped.
+- [ ] Drop each imported page whose registered domain occurs in PhreshPhish train, or whose DOM path n-gram bag nearly matches a train page. Hand-check 50 pairs near the similarity threshold to set it. Also remove the hosts and near-duplicates that a dataset's development and held-out parts share. ScamFerret's crypto scam lists share 8 hosts, and its pages carry no dates, so its own split stands once those are gone.
+- [ ] Hand-check 20 random imported pages per dataset and class. Compare ScamWeb pages with their screenshots. ScamFerret ships screenshots for 20 eval pages per type and none for train, so render its saved HTML offline with the network blocked and compare that. Report every page dropped for a missing or untrusted archive. ScamWeb withholds 176 untrusted archives from model input.
+- [ ] Refit `url_html` and `url_html_dom_trees`. No run saves its fitted model, and `runs/<model>/` holds only scores and reports. Use the C in each run's `train.json` and the fixed seeds in `antiphish/stage1.py`. Check that the refit reproduces every val score within 1e-6, and save the fitted models under `data/models/`.
+- [ ] Score the development parts with the refit models.
+- **Verified when** `runs/crypto_zs/report.md` gives, per dataset and per `threat` class of the development parts, the scam pages caught and the legitimate crypto pages flagged at stage 1's val thresholds for FPR 1e-3 and 1e-2, with Wilson intervals, and the counts that the deduplication dropped.
 - **Go or no-go for C3.** C3 starts if stage 1 at its val threshold for FPR 1e-3 misses at least a third of one class's scam pages. Otherwise the crypto classes need capture signals (C4) but no new static model.
 - **What it cannot settle.** These datasets are small and mostly balanced, so their FPR says little at 1e-3. Only ScamFerret's 800 legitimate sites match the scam pages' topic. ScamWeb's benign pages are about other things. Other crawlers saved these pages, from other networks, at other dates, and ScamWeb recovered 4,693 of its pages from the Wayback Machine. No public set holds drainer pages, so C2 cannot test the `drainer` class.
 
 ### C3. A crypto model on val
 
 - Depends on: C2's go.
-- Files: `antiphish/stage1.py`, `scripts/train_stage1.py`, `scripts/build_brands.py`, `tests/test_stage1.py`, `tests/test_brands.py`.
+- Files: `antiphish/stage1.py`, `antiphish/views.py` (the crypto address count), `scripts/train_stage1.py`, `scripts/build_brands.py`, `tests/test_stage1.py`, `tests/test_views.py`, `tests/test_brands.py`, `docs/PLAN.md` (the pick and its val numbers).
 - [ ] Compare three candidates on the same `StaticView` features. Candidate (a) retrains stage 1 with the crypto scam pages and legitimate crypto pages added. Candidate (b) is a separate crypto model whose warnings join stage 1's, with the two thresholds split so that the total val FPR stays fixed. Candidate (c) is (b) with brand rows for wallets, exchanges, and DeFi projects, and a count of crypto addresses in the text.
-- [ ] Split by time, and keep near-duplicate pages in one fold with C2's rule. Use the same rule for the stacking folds, as U5 plans for stage 1.
-- [ ] Pick on val by the crypto scam pages caught at a total val FPR of 1e-3. Report the FPR on legitimate crypto val pages next to it.
-- **Verified when** the pick and its val numbers are committed before any crypto test set is scored, and `static_view` still costs at most 1 ms more per page than U3's 5.1 ms. Measure that cost on the same 1,000 pages before and after.
+- [ ] Split by time where pages carry dates, and keep near-duplicate pages in one fold with C2's rule. Use the same rule for the stacking folds, as U5 plans for stage 1.
+- [ ] Train and pick on the development parts and PhreshPhish train only. Pick on val by the crypto scam pages caught at a total val FPR of 1e-3. Report the FPR on legitimate crypto val pages next to it.
+- **Verified when** the pick and its val numbers are committed before any held-out crypto set is scored, and `static_view` still costs at most 1 ms more per page than U3's 5.1 ms. Measure that cost on the same 1,000 pages before and after.
 - **What it cannot settle.** About 500 legitimate crypto pages are available for training and val: ScamFerret's 400 train sites and the 97 crypto benign pages in PhreshPhish train. C6 checks the pick on captured legitimate pages.
 
 ### C4. Capture protocol version 2 (code only)
 
 - Depends on: nothing. It merges to `main` only after U4's gate closes.
-- Files: `capture/instrument.js`, `capture/wallet_stub.js` (new, crawler only), `capture/livecapture/crawl.py`, `capture/livecapture/feeds.py`, `docs/DESIGN.md` (protocol version 2 and record schema 2), `tests/test_capture_instrument.py`, `tests/test_capture_crawl.py`, `tests/test_capture_feeds.py`, `tests/fixtures/`.
+- Files: `capture/instrument.js`, `capture/wallet_stub.js` (new, crawler only), `capture/livecapture/crawl.py`, `capture/livecapture/feeds.py`, `capture/livecapture/service.py`, `capture/livecapture/__main__.py`, `docs/DESIGN.md` (protocol version 2 and record schema 2), `tests/test_capture_instrument.py`, `tests/test_capture_crawl.py`, `tests/test_capture_feeds.py`, `tests/test_capture_service.py`, `tests/fixtures/`.
 - [ ] Add the `wallet_secret` field kind to `instrument.js`, with `textarea` support and grids of 12, 18, or 24 inputs.
-- [ ] Add the `wallet_probe` and `wallet_request` events. Decode the selector, the `to` address, typed-data `primaryType` and `domain.name`, and unlimited amounts. Never record the user's own address.
-- [ ] Add the stub wallet that [DESIGN.md](DESIGN.md) describes, with a fresh key per capture. Install it for every task before page scripts run.
+- [ ] Add the `wallet_probe` and `wallet_request` events through provider proxies, as [DESIGN.md](DESIGN.md) describes. Decode the selector, the `to` address, typed-data `primaryType` and `domain.name`, and unlimited amounts. Replace each connected address with `self`.
+- [ ] Add the stub wallet that [DESIGN.md](DESIGN.md) describes, with a fresh key per capture. Install it for every task before page scripts run. Build its holdings-faking mode behind a setting that is off by default, and give `livecapture run` options for that mode and for a subset of feeds, so the C5 pilot can compare the two modes.
 - [ ] Add the connect step and the claim or mint step. Add the synthetic recovery phrase, and decide how the scrubber treats a phrase made of common English words without mangling the HTML.
 - [ ] Add the crypto feeds as new sources. Diff MetaMask's eth-phishing-detect, SEAL's `domain.txt` and `url.txt`, PhishDestroy's hot list, and the GASO mirror, and queue only new entries, as `certpl` does. Add ESMA's `NCASP.csv` weekly. Skip ScamSniffer's public copy, which lags 7 days.
-- [ ] Add legitimate crypto homepages as benign sources: DefiLlama protocol URLs, CoinGecko exchanges, and ESMA's `CASPS.csv` without the banks. Each homepage adds U4's deep, sign-in, and not-found tasks.
+- [ ] Add legitimate crypto homepages as benign sources: DefiLlama protocol URLs, CoinGecko exchanges, and ESMA's `CASPS.csv` without the banks. Today `service.py` seeds benign homes from Tranco only, and `poll` queues every feed URL as phish. So `service.py` gains a benign seed per list, with the list's name as `source`, as `_Benign` does for Tranco. Each homepage adds U4's deep, sign-in, and not-found tasks.
 - **Verified when** all three checks below pass.
-  1. Unit. Local fixture pages, with the network blocked, call each listed wallet method. Each call gives one `wallet_request` event with the right selector or `primaryType`. A fixture that only reads `window.ethereum` gives `wallet_probe` and nothing more. A recovery-phrase fixture gives a `wallet_secret` field event, and the typed phrase appears nowhere in the record. A test asserts that phish and benign tasks get byte-identical init scripts.
+  1. Unit. Local fixture pages, with the network blocked, call each listed wallet method. Each call gives one `wallet_request` event with the right selector or `primaryType`. A fixture that only reads `window.ethereum` gives `wallet_probe` and nothing more. A recovery-phrase fixture gives a `wallet_secret` field event, and the typed phrase appears nowhere in the record. A `type=password` field labeled as a private key gives `wallet_secret`, not `password`. A test asserts that phish and benign tasks get byte-identical init scripts. A test asserts that a crypto homepage becomes a `benign` `home` task with its list as `source`. A fixture with a frozen EIP-6963 provider and one with a Wallet Standard wallet each give one `wallet_request` per signing call. A self-transfer fixture gives `self`, not the connected address.
   2. Live. None on the dev box, which never loads a live scam page. C5's pilot is the first live run.
   3. Perf. Measure protocol version 1 on 20 fixture pages first. The check fails if protocol version 2 raises the median capture time by more than 2 s. At U4's median of 7.9 s per capture, 2 s more cuts a worker's daily captures by about a fifth.
 
@@ -248,20 +252,22 @@ Three rules hold for every C unit.
 
 - Depends on: C4, U4's gate, and the operator's choice of host (see Open decisions).
 - Files: `capture/deploy/`, `scripts/capture_review.py`, `docs/PLAN.md`.
+- [ ] Give the C5 host its own pull folder, `data/captures-c5/`. Today `ctl.sh pull` writes every host's captures and task table into `data/captures/`, so a pull from a second host would overwrite U4's task table and mix the two capture sets. C5's Tranco tasks also reuse U4's task ids for the same URLs, so the two task tables must never merge.
 - [ ] Run a pilot of one day first, on drainer-feed and legitimate dapp tasks only. Compare a stub with a fresh empty key against one that also fakes holdings. Count the pages that reach a transaction or typed-data request under each. Freeze the protocol after the pilot. The week starts at the freeze, and the pilot's captures stay out of the gate sample.
 - [ ] Run the week. Scam tasks come from the crypto feeds. Benign tasks come from legitimate crypto homepages, with the same deep, sign-in, and not-found tasks that U4 adds, and from U4's Tranco tasks so that ordinary pages see the stub too.
 - **Verified when** all three checks below pass. This gate is written before the pilot.
   1. The host has captured for 7 days. Scam and benign tasks both have captures on every day, and no gap between two captures is longer than 2 hours.
-  2. A seeded script draws 25 scam and 25 legitimate crypto captures from the week. For each, a hand check finds that the `loaded` screenshot matches the saved HTML, that every wallet-secret field visible in a screenshot has a field event, that the crawler's click comes before the first `wallet_request`, and that no typed value appears in the record. The check lists every mismatch.
+  2. A seeded script draws 25 scam and 25 legitimate crypto captures from the week. For each, a hand check finds that the `loaded` screenshot matches the saved HTML, that every wallet-secret field visible in a screenshot has a field event, that each stub call has a matching `wallet_request` event, that each request after the connect click is recorded after it, and that no typed value appears in the record. Read-only calls such as `eth_accounts` may come before the click. A capture with no connect click, or with no wallet request after it, counts as a capture without a wallet step, and the report counts those on their own. The check lists every mismatch.
   3. The report gives counts by source, kind, and hand-checked `threat` class. It gives the share of drainer-feed captures that reached a transaction or typed-data request, with a Wilson interval, the share of the 25 scam captures that show a live scam page, the median delay from first listing to capture, and the number of legitimate crypto sites captured.
-- **What one week can settle.** To see 3 expected false positives at an FPR of 1e-3 needs about 3,000 benign pages, and pages from one site are not independent. So an FPR of 1e-3 on legitimate crypto pages needs about 3,000 distinct sites. The homepage lists name about 5,900 sites before overlap. At 4 tasks per site and U4's 8 s per capture, they take one worker about 52 hours, so the week can reach them if most are live.
+- **What one week can settle.** To see 3 expected false positives at an FPR of 1e-3 needs about 3,000 benign pages, and pages from one site are not independent. So an FPR of 1e-3 on legitimate crypto pages needs about 3,000 distinct sites. The homepage lists name about 4,600 sites before overlap: 3,676 registered domains from DefiLlama, 612 exchange hosts from CoinGecko, and 291 hosts from ESMA without the banks. On day one, U4's 87 benign captures took a mean of 11.8 s and its phish captures 9.1 s, and phish and benign tasks take turns. At those rates, 3,000 sites with 4 tasks each take one worker about 70 hours, and all 4,600 take about 107 hours, before C4's allowed 2 s of extra time per capture. So the week can reach 3,000 live sites, but not every listed site and the Tranco tasks too.
 - **What the week will miss.** Some investment funnels cloak against datacenter IPs, and 22.1% of CtPhishCapture's seed-phrase sites showed their phishing download only to mobile user agents. The hand check measures the first, and the crawler's desktop user agent misses the second.
 
 ### C6. Event-driven risk on crypto timelines
 
-- Depends on: C3's pick, C5, and U5's replay code.
+- Depends on: C3's pick, or unchanged stage 1 when C2 says no-go, and C5 and U5's replay code.
 - Files: set by U5's code, plus a crypto report under `runs/`.
 - [ ] Replay each crypto timeline through stage 1, the brand and role features, and the wallet events. Record the risk after each event.
+- [ ] Score the held-out parts of C2's datasets once, as the static comparison. That is their only read.
 - **Verified when** we report crypto scams caught before the first sensitive action, at a fixed total FPR on benign timelines, compared with stage 1 on the first HTML snapshot. Report it by `threat` class, by `subtype`, and by source. Report the FPR on legitimate crypto timelines on its own, with intervals that resample sites. This number answers the second research question.
 
 ## Open decisions for the operator
@@ -269,7 +275,7 @@ Three rules hold for every C unit.
 - **Which operating point defines stage 1 (deferred to U5).** `url_html_dom_trees` wins at test FPRs of 1e-3 and 1e-2. At 1e-4 and in AP at 0.05% the test cannot separate it from `url_html`, and its point estimates are lower. If the extension blocks on stage 1 alone at 1e-4, `url_html` is the safer stage 1. If stage 1 mostly decides which pages reach stage 2, the pick is better. Nothing before U5 depends on the choice. `scripts/train_stage1.py` writes both runs, and U5 can read both scores. U4's benign captures can help decide it. They include the small pages that PhreshPhish lacks. Because phish and benign tasks take turns, a week gives at least about 35,000 benign pages, which is a guess from the first day's rate. That is fewer than PhreshPhish's 90,262, and the pages come in groups of up to 4 per site. In the extension the threshold is a setting. The stage-1 model can be a build-time switch, at the cost of a second weight file whose size is not measured.
 - **Whether to join APWG eCrime eXchange.** U4 uses three free sources: the OpenPhish community feed, phishunt.io, and CERT Polska's warning list. About half of phishunt's URLs are not phish pages, and most of CERT Polska's target Polish brands. PhishTrace used eCX, which needs membership.
 - **How to measure everyday-browsing FPR.** PhreshPhish benign pages are a proxy. A local, opt-in replay of real browsing history would measure it directly, but that data must never leave the machine.
-- **Where protocol version 2 runs (C5).** Option (a) is a second droplet of the same size, started when U4's gate closes. U4 then keeps collecting with protocol version 1 for U5, and the two crawlers share nothing. Option (b) moves the U4 droplet to protocol version 2 after its gate closes. That ends protocol version 1 collection, and U5 would have to keep the two protocol versions apart by `code_version`. I recommend (a). A droplet costs money, so the choice is the operator's.
+- **Where protocol version 2 runs (C5).** Option (a) is a second droplet of the same size, started when U4's gate closes. U4 then keeps collecting with protocol version 1 for U5. The two crawlers share no host, task table, or pull folder once C5 gives its host its own folder. Option (b) waits to run C5 on the U4 droplet until U5 needs no more protocol version 1 captures. That delays C5 and changes nothing in U5. Moving the U4 droplet to protocol version 2 earlier would end the collection U5 reads, so it is not an option. I recommend (a). A droplet costs money, so the choice is the operator's.
 - **Whether to ask authors for unreleased data.** The drainer-as-a-service study (IMC 2025) holds 867 drainer-kit fingerprints and 32,819 drainer sites that it did not release. Double and Nothing (NDSS 2023) collected HTML and screenshots but released only URLs. CtPhishCapture (NDSS 2026) released nothing. Writing to the authors is a message outside this project.
 - **Which gated sources to sign up for.** ChainPatrol gives dated scam and allowed URLs behind an API key. The Reown wallet and dapp explorer needs a free project id. Both would improve labels and the legitimate crypto list in C5.
 - **What the extension may ship.** ScamSniffer's list is GPL-3.0, and DefiLlama's terms forbid republishing its data. SEAL's lists carry no license. Offline training and evaluation can use them. A list built from them and shipped inside the extension needs the operator's call before U6.
