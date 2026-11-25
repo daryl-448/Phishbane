@@ -135,3 +135,73 @@ An event is `{t, src, doc, type, ...}`. `t` is epoch ms. `src` is `page` or `cra
 | `counts` | Cumulative calls of each wrapped API. Sent when the counts changed, at most once per second, and before each `credential_field`, `focus`, `input`, and `submit` event. |
 
 Crawler events are `goto`, `response`, `nav`, `settled`, `mouse`, `click`, `type`, `snapshot`, and `end`.
+
+## Crypto scams (planned, not built)
+
+This section extends the design to crypto scams. Nothing in it is built. [PLAN.md](PLAN.md) orders the work as units C1 to C6, and [related-work-crypto.md](related-work-crypto.md) lists the research and datasets behind it. Online gambling is postponed.
+
+### Second research question
+
+For crypto scams, how many more scam pages does the event-driven extension catch than static detection, before the user's first sensitive action, at the same total false-warning rate? The false-warning rate on legitimate crypto services is reported on its own.
+
+The first research question stays as written. U5 answers it, and nothing in this section changes U5.
+
+### Threat classes
+
+A page detector sees the page, not the conversation that sent the user there. So the classes follow what the page asks the user to do.
+
+| Class | What the page asks for | First sensitive action | Claims a known brand | What the crawler can see |
+| --- | --- | --- | --- | --- |
+| `credential` | A password or an account identifier, on a fake exchange or wallet login | The first keystroke into a credential field | Yes | Everything, with the U4 protocol |
+| `wallet_secret` | A recovery phrase or a private key | The first keystroke into a wallet-secret field | Usually a wallet vendor | Everything, once `instrument.js` knows the field kind |
+| `drainer` | A wallet connection, then a signature or a transaction | The first signature or transaction request sent to the wallet | Often a real project's airdrop or mint | Only with a stub wallet in the crawler |
+| `investment` | An account on a trading or investment platform, then a deposit | The first keystroke into the sign-up or login form | Rarely | The landing and sign-up pages. The deposit page sits behind an account, and the crawler never creates one. |
+
+- **Pig butchering is a subtype of `investment`.** Its fake trading platform looks like other fake platforms. What sets it apart is the weeks of chat before the first visit, and the page does not show that. So pig butchering is a slice, labeled by the source that reported the site. Many victims reach the platform through a phone web clip or app, which wraps the same web front end. A crawl reaches that front end, but a desktop extension does not protect a victim on the phone.
+- **Giveaway and doubler pages are `investment` pages with no form.** They ask the user to send crypto to an address. No keystroke happens, so they are scored on the `loaded` snapshot alone.
+
+### Label shape
+
+`StaticView` keeps `y`, so every `Scores` file and every comparison in `scripts/evaluate.py` keeps working. Three columns join it.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `threat` | str | `none`, `credential`, `wallet_secret`, `drainer`, `investment`, or `unknown`. `y` is 0 exactly when `threat` is `none`. `unknown` marks a harmful page whose class nobody checked. Every PhreshPhish phish starts as `unknown`. |
+| `crypto` | bool | The page is about crypto, by one frozen rule over the target and the text (C1). Among benign pages it marks the legitimate crypto services. |
+| `subtype` | str or null | The source's own tag, such as `pig_butchering`, `giveaway`, or `fake_exchange`. It is used for slices only. |
+
+A feed's or a dataset's label is a claim, as in U4. A unit that adds a source hand-checks a sample of it before any model uses it.
+
+`scripts/evaluate.py` gains slices by `threat`, `subtype`, and `crypto`. It reports the benign FPR over all benign pages and over the `crypto` benign pages. The main metric is the share of crypto scam pages caught at a fixed total benign FPR. A crypto model that catches more scams pays for its false warnings on ordinary pages from the same FPR budget as stage 1.
+
+### What changes in each stage
+
+**Stage 1.** C3 settles on val whether crypto scams get their own model on the same `StaticView` or join the one stage-1 model as more positives. PhreshPhish shows the risk. In train, 4,081 of 39,334 phish pages (10.4%) contain two or more distinct crypto terms, against 97 of 48,527 benign pages (0.2%). A model trained on PhreshPhish can learn that crypto words mean phish and then warn on every exchange. So legitimate crypto services must enter training as benign pages before any stage-1 FPR on crypto pages is trusted.
+
+**Brand and role check.** The brand-domain check covers crypto brands once wallet vendors, exchanges, and DeFi projects have rows in the brand table. Their real domains come from DefiLlama, CoinGecko, ESMA's register of licensed providers, and the official wallet sites ([related-work-crypto.md](related-work-crypto.md)). The allow lists inside the phishing blocklists are fuzzy-match exceptions, not lists of legitimate sites. A fake investment platform claims no brand. It claims a role instead, such as an exchange or a broker. For such a page the check asks whether the domain is in a shipped register of licensed services. U2 found that the verifier reads the topic and not the role, so both checks are features for the event model, not overrides.
+
+**Live monitoring.** `instrument.js` gains two signals. The crawler and the extension share both.
+
+- A `wallet_secret` field kind. A `textarea` or `input` is one when its name, id, placeholder, or label names a recovery phrase, seed phrase, secret phrase, mnemonic, or private key. A form with 12, 18, or 24 short text inputs also counts. Today `isInput` accepts only `input` elements, so `textarea` support is new.
+- A wallet provider hook. `instrument.js` wraps `request` on each wallet provider the page can reach: `window.ethereum`, each provider announced through EIP-6963, each wallet registered through the Wallet Standard, and `window.solana`. Each call emits a `wallet_request` event with the method and the chain. A transaction gets the 4-byte selector of its `data` and its `to` address. A typed-data request gets its `primaryType` and `domain.name`, such as `Permit` or `PermitSingle`. Both also record whether they grant an unlimited amount. The event never holds the user's own address. The first time the page reads a provider, `instrument.js` emits `wallet_probe`.
+
+**Crawler.** A drainer kit builds its request only after a wallet connects, and TxPhishScope found three more conditions (see [related-work-crypto.md](related-work-crypto.md)). The kit looks up the address's holdings first. It ignores an address it has seen before. It sends the drain only after the wallet signs one or more harmless messages. So protocol version 2 installs a stub wallet in every context, for both classes, before page scripts run.
+
+- The stub announces itself in each way kits probe: `window.ethereum` with `isMetaMask`, an EIP-6963 announcement at load and on each `eip6963:requestProvider`, a Wallet Standard registration, and `window.solana` with `isPhantom`.
+- Each capture gets a fresh key that never holds funds, so no kit sees the same address twice. The stub answers account, chain, and chain-switch requests with it.
+- The stub signs `personal_sign` messages with that key. It records every transaction, typed-data, `eth_sign`, batched-call, and Solana signing request, and it rejects each one with EIP-1193 error 4001, the code a user's refusal returns. Nothing it signs can move funds, and the key holds none.
+- Whether the stub must also fake holdings is settled by the C5 pilot. The candidate fakes the responses of the balance services that kits query, such as Moralis, Alchemy, and OpenSea.
+- A new step clicks the first visible button that names connecting a wallet when no credential field is visible. After a connection, it clicks the first button that names claiming or minting. TxPhishScope used the same two phases.
+- Into a `wallet_secret` field the crawler types 12 words from the BIP-39 list whose checksum fails, so the phrase opens no wallet. BIP-39 words are common English words that also occur in page HTML, so C4 decides how the record scrubber removes the phrase without mangling the record.
+
+Protocol version 2 changes the capture steps. It never deploys to the U4 crawler while the U4 week runs. [PLAN.md](PLAN.md) C5 says where it runs.
+
+**Risk decision.** The hook sits between the page and the wallet, so the extension can hold a wallet request until the risk decision returns. That is U6 work and is not planned yet. MetaMask already validates transactions at the same request with Blockaid's PPOM module ([related-work-crypto.md](related-work-crypto.md)). So the drainer gate measures what page signals add before that request. The plan does not measure our warning combined with a wallet's own check.
+
+### Privacy boundary
+
+Nothing new leaves the device. The extension makes no RPC call, no on-chain lookup, and no WHOIS or certificate-log query. Allowlists, registers, and lists of known drainer contracts are built offline from public sources and ship inside the extension. Live lists and certificate logs only find and label crawl targets, on the droplet.
+
+### Splits
+
+Crimson found that 88% of fake investment sites share a design, an IP address, an indicator, or a script set with another site. So a random split puts one kit in both train and test. Crypto units split by time, as PhreshPhish does, and keep near-duplicate pages in one fold. C2 sets the near-duplicate rule from a hand check, as a similarity threshold on the DOM path n-gram bags.
