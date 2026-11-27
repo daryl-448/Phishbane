@@ -1,4 +1,13 @@
-from antiphish.crypto import asks_for, crypto_terms, is_crypto, target_key
+import hashlib
+
+from antiphish.crypto import CRYPTO_TARGETS, TERMS, WALLET_SECRET, asks_for, crypto_terms, is_crypto, parse_html, target_key
+
+
+def test_the_frozen_lists_are_unchanged():
+    frozen = repr((sorted(CRYPTO_TARGETS), [(n, p.pattern, p.flags) for n, p in TERMS.items()], WALLET_SECRET.pattern, WALLET_SECRET.flags))
+    assert hashlib.sha256(frozen.encode()).hexdigest() == "fc1776a601e751187fa9c0ea176ff2c4c7a058311af4e84cfcecd3627c564f5c", (
+        "C1 froze these lists in 700393b and read test scores with them. A change needs a new gate and a new read (docs/PLAN.md, C1)."
+    )
 
 
 def test_phish_with_a_crypto_brand_target_is_crypto_without_any_term():
@@ -71,3 +80,17 @@ def test_wallet_words_only_in_style_noscript_or_template_ask_for_neither():
     assert asks_for(page("<style>/* seed phrase */</style><p>Continue</p>")) == "neither"
     assert asks_for(page("<noscript>Enter your seed phrase</noscript><p>Continue</p>")) == "neither"
     assert asks_for(page("<template><p>Your recovery phrase</p></template><p>Continue</p>")) == "neither"
+
+
+def test_wallet_words_split_by_a_line_break_ask_for_a_wallet_secret():
+    assert asks_for(page("<p>Type your seed\n   phrase</p>")) == "wallet_secret"
+
+
+def test_a_password_input_inside_noscript_counts_as_in_static_view():
+    assert asks_for(page('<noscript><input type="password"></noscript><p>Sign in</p>')) == "password"
+
+
+def test_options_are_renamed_before_the_parse():
+    tree = parse_html("<select><option>a</option><OPTION>b</OPTION></select>")
+    assert [n.text() for n in tree.css("x-option")] == ["a", "b"]
+    assert tree.css_first("option") is None

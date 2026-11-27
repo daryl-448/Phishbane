@@ -28,14 +28,15 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def saved_asks(raw: Path, shas: set[str]) -> dict[str, str]:
-    """asks_for over the saved HTML of each sha256 in shas, streaming the raw test shards one at a time."""
+    """asks_for over the saved HTML of each sha256 in shas, streaming the raw test shards one at a time. A row whose html
+    is null counts as missing."""
     out = {}
     for shard in sorted(raw.glob("test-*.parquet")):
         reader = pq.ParquetFile(shard, buffer_size=1 << 20, pre_buffer=False)
         for batch in reader.iter_batches(batch_size=32, columns=["sha256", "html"], use_threads=False):
             for sha, html in zip(batch.column("sha256").to_pylist(), batch.column("html").to_pylist()):
-                if sha in shas:
-                    out[sha] = asks_for(html or "")
+                if sha in shas and html is not None:
+                    out[sha] = asks_for(html)
         print(f"{shard.name}: {len(out)} of {len(shas)} crypto phish tagged", flush=True)
     return out
 
@@ -62,7 +63,7 @@ def main(argv: list[str] | None = None) -> None:
     crypto_phish = {sha for sha, y in rows.select("sha256", "y").iter_rows() if y == 1 and crypto[sha]}
     asks = saved_asks(args.raw, crypto_phish)
     if missing := len(crypto_phish - asks.keys()):
-        sys.exit(f"{args.raw}: {missing} crypto phish have no HTML row")
+        sys.exit(f"{args.raw}: {missing} crypto phish have no saved HTML")
 
     shas = sorted(crypto)
     tags = pl.DataFrame(

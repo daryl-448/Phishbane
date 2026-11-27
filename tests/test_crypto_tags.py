@@ -72,6 +72,17 @@ def test_a_crypto_phish_without_saved_html_fails_and_writes_nothing(world):
     raw, out, args = world
     (raw / "test-001.parquet").unlink()
 
-    with pytest.raises(SystemExit, match="2 crypto phish have no HTML row"):
+    with pytest.raises(SystemExit, match="2 crypto phish have no saved HTML"):
+        crypto_tags.main(args)
+    assert not out.exists()
+
+
+def test_a_crypto_phish_with_null_html_fails(world):
+    raw, out, args = world
+    rows = pq.read_table(raw / "test-000.parquet").to_pylist()
+    pq.write_table(pa.Table.from_pylist([r | {"html": None} if r["sha256"] == "p0" else r for r in rows], schema=RAW_SCHEMA),
+                   raw / "test-000.parquet")
+
+    with pytest.raises(SystemExit, match="1 crypto phish have no saved HTML"):
         crypto_tags.main(args)
     assert not out.exists()

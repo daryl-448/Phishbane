@@ -233,7 +233,7 @@ CRYPTO_SECTION = """\
 
 ## Crypto slices of the full benchmark (C1)
 
-A page is crypto by the frozen rule in antiphish/crypto.py, which also splits the crypto phish by their saved HTML: wallet_secret when the visible page names a seed, recovery, or secret phrase, a mnemonic, or a private key, even to warn about one, else password when it has a password input, else neither. A rate at a val threshold has a 95% Wilson interval, and a rate at a test FPR has a 95% percentile interval from 2,000 bootstrap replicates that each redraw benign.txt, set the threshold on the drawn pages, and redraw the slice's phish.
+A page is crypto by the frozen rule in antiphish/crypto.py, which also splits the crypto phish by their saved HTML: wallet_secret when its title, its text outside scripts and styles, or a field's placeholder, name, id, or label names a seed, recovery, or secret phrase, a mnemonic, or a private key, even to warn about one, else password when it has a password input, else neither. A rate at a val threshold has a 95% Wilson interval, and a rate at a test FPR has a 95% percentile interval from 2,000 bootstrap replicates that each redraw benign.txt, set the threshold on the drawn pages, and redraw the slice's phish.
 
 | run | slice | phish | TPR@0.01 | TPR@0.001 | TPR@test 0.001 | TPR@test 0.0001 |
 | --- | --- | --- | --- | --- | --- | --- |
