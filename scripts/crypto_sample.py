@@ -6,7 +6,8 @@ Reads the benchmark phish list, the test feature shards, and the saved HTML in t
 score. A page names connecting a wallet when its title or text matches CONNECT. The digest of a page holds its URL,
 title, text, form fields, external script hosts, and the inline script text around each wallet method name, so a
 labeler can tell a drainer from a page that only asks for a secret without running the page. The saved HTML is
-parsed, never executed or followed. Writes <out>/digests-seed-<seed>.md and <out>/labels-seed-<seed>.tsv to fill in.
+parsed, never executed or followed. Writes <out>/digests-seed-<seed>.md, and <out>/labels-seed-<seed>.tsv to fill in
+unless that file exists, so a rerun keeps the hand labels.
 """
 
 import os
@@ -115,8 +116,10 @@ def main(argv: list[str] | None = None) -> None:
     head = [f"# C1 wallet-connect sample, seed {args.seed}", "",
             f"{len(chosen)} of the {len(pages)} benchmark phish whose title or text names connecting a wallet.", ""]
     (args.out / f"digests-seed-{args.seed}.md").write_text("\n".join(head + [digest(rows[s], html[s] or "") for s in chosen]))
-    (args.out / f"labels-seed-{args.seed}.tsv").write_text("sha256\tlabel\tevidence\n" + "".join(f"{s}\t\t\n" for s in chosen))
-    print(f"{len(pages)} pages name connecting a wallet; wrote {len(chosen)} digests to {args.out}")
+    labels = args.out / f"labels-seed-{args.seed}.tsv"
+    if not labels.exists():
+        labels.write_text("sha256\tlabel\tevidence\n" + "".join(f"{s}\t\t\n" for s in chosen))
+    print(f"{len(pages)} pages name connecting a wallet; wrote {len(chosen)} digests to {args.out}, labels in {labels}")
 
 
 if __name__ == "__main__":
