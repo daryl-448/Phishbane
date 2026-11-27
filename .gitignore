@@ -7,6 +7,7 @@ runs/*
 !runs/*/
 runs/*/*
 !runs/*/report.json
+!runs/crypto_zs/report.md
 !runs/*/select.json
 !runs/*/errors.md
 !runs/*/labels-*.tsv
