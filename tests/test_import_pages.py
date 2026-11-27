@@ -173,11 +173,12 @@ def test_drops_follow_train_and_the_held_out_part():
                           {"sha256": "t2", "reg_domain": "z.example.com", **bag(10, 11, 12)}])
     dedup = deduplicate(pages, views, train)
     alone = {s: None for s in bags} | {"dead": "dead_page"}
-    drops = dict(assign_drops(pages, alone, dedup).select("sha256", "drop").iter_rows())
+    hand = {"kept": "hand_scam", "dom": "hand_dead"}
+    drops = dict(assign_drops(pages, alone, dedup, hand).select("sha256", "drop").iter_rows())
     sims = {r["sha256"]: r for r in dedup.iter_rows(named=True)}
 
     assert drops == {"dom": "train_domain", "near": "train_near_dup", "host": "cross_part_host",
-                     "cross": "cross_part_near_dup", "kept": None, "held_shared": None, "held_twin": None,
+                     "cross": "cross_part_near_dup", "kept": "hand_scam", "held_shared": None, "held_twin": None,
                      "other_dataset": None, "dead": "dead_page"}
     assert sims["near"]["near_sha"] == "t2" and sims["near"]["near_sim"] == pytest.approx(1.0)
     assert sims["cross"]["cross_sha"] == "held_twin" and sims["cross"]["cross_sim"] == pytest.approx(1.0)
@@ -233,3 +234,12 @@ def test_features_schema_holds_an_imported_view():
                              "https://x.example.com", LIVE_HTML)
 
     assert pa.Table.from_pylist([view], schema=SCHEMA).num_rows == 1
+
+
+def test_hand_labels_drop_scam_and_dead_pages_only(tmp_path):
+    labels = tmp_path / "labels.tsv"
+    labels.write_text("page_id\tverdict\tnote\na/scam\tscam\tdaily plans\na/dead\tdead\tblank\na/ok\tok\tan exchange\n"
+                      "a/unclear\tunclear\tlogin only\n")
+
+    assert import_pages.hand_drops(labels) == {import_pages.page_sha("scamferret", "a/scam"): "hand_scam",
+                                                import_pages.page_sha("scamferret", "a/dead"): "hand_dead"}

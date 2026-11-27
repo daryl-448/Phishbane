@@ -16,8 +16,10 @@ DROPS lists the drop reasons; a page gets the first that applies. dead_page is t
 and text, for both labels. The deduplication reads only sha256, reg_domain, dom_keys and dom_counts of PhreshPhish
 train (val included), and compares pages by the cosine of their stage1.dom_paths vectors: near_sim and near_sha are a
 page's nearest train page, cross_sim and cross_sha a development page's nearest held-out page of its own dataset. The
-cross-part drops remove development pages only, so the held-out parts stay as published. --summary prints the check
-tables from the written files.
+cross-part drops remove development pages only, so the held-out parts stay as published. NEAR_DUP comes from the
+hand check of runs/crypto_zs/near-dup-pairs.tsv. hand_scam and hand_dead come from HAND_LABELS, a hand label of every
+ScamFerret development page that its source calls a legitimate crypto site. --summary prints the check tables from
+the written files.
 """
 
 import os
@@ -58,7 +60,9 @@ PAGES_PATH = CRYPTO / "pages.parquet"
 FEATURES_PATH = CRYPTO / "features.parquet"
 TRAIN = ROOT / "data" / "features"
 
-NEAR_DUP = 0.95  # provisional; set from the hand check of runs/crypto_zs/near-dup-pairs.tsv
+NEAR_DUP = 0.90
+HAND_LABELS = ROOT / "runs" / "crypto_zs" / "legit-crypto-labels.tsv"
+HAND_DROPS = {"scam": "hand_scam", "dead": "hand_dead"}
 TITLE_SIM = 0.30  # ScamWeb's audit_mhtml.classify_mhtml_record
 DENSE_BYTES = 500_000_000
 DROPS = (
@@ -69,6 +73,7 @@ DROPS = (
     "train_near_dup",
     "cross_part_host",
     "cross_part_near_dup",
+    *HAND_DROPS.values(),
 )
 
 PAGES = pa.schema(
@@ -335,15 +340,26 @@ def site(url: str) -> str:
     return url_host(page_url(url)).lower().removeprefix("www.")
 
 
-def assign_drops(pages: pl.DataFrame, alone: dict[str, str | None], dedup: pl.DataFrame) -> pl.DataFrame:
-    """The first DROPS reason of each page. alone holds the reasons that need only the page itself."""
+def hand_drops(path: Path) -> dict[str, str]:
+    """The hand_scam or hand_dead reason of each ScamFerret page that the labels file marks scam or dead, by sha256."""
+    labels = pl.read_csv(path, separator="\t", quote_char=None).filter(pl.col("verdict").is_in(list(HAND_DROPS)))
+    return {page_sha("scamferret", r["page_id"]): HAND_DROPS[r["verdict"]] for r in labels.iter_rows(named=True)}
+
+
+def assign_drops(
+    pages: pl.DataFrame, alone: dict[str, str | None], dedup: pl.DataFrame, hand: dict[str, str] | None = None
+) -> pl.DataFrame:
+    """The first DROPS reason of each page. alone holds the reasons that need only the page itself, and hand the
+    reasons from HAND_LABELS."""
     hosts = pages.select("sha256", "dataset", "part", host=pl.col("url").map_elements(site, pl.String))
     held = hosts.filter((pl.col("part") == "heldout") & (pl.col("host") != "")).select("dataset", "host").unique()
     alone = pl.DataFrame({"sha256": list(alone), "alone": list(alone.values())}, schema={"sha256": pl.String, "alone": pl.String})
+    hand = pl.DataFrame({"sha256": list(hand or {}), "hand": list((hand or {}).values())}, schema={"sha256": pl.String, "hand": pl.String})
     df = (
         hosts.join(held.with_columns(held=True), on=["dataset", "host"], how="left")
         .join(dedup, on="sha256", how="left")
         .join(alone, on="sha256", how="left")
+        .join(hand, on="sha256", how="left")
     )
     dev = pl.col("part") == "dev"
     drop = (
@@ -352,6 +368,7 @@ def assign_drops(pages: pl.DataFrame, alone: dict[str, str | None], dedup: pl.Da
         .when(pl.col("near_sim") >= NEAR_DUP).then(pl.lit("train_near_dup"))
         .when(dev & pl.col("held").fill_null(False)).then(pl.lit("cross_part_host"))
         .when(dev & (pl.col("cross_sim") >= NEAR_DUP)).then(pl.lit("cross_part_near_dup"))
+        .otherwise(pl.col("hand"))
     )
     return df.select("sha256", drop.alias("drop"), "near_sim", "near_sha", "cross_sim", "cross_sha")
 
@@ -437,7 +454,7 @@ def main(argv: list[str] | None = None) -> None:
         dedup = deduplicate(pages, views, train)
         del train
         print(f"deduplicated in {time.perf_counter() - t0:.0f}s", flush=True)
-        drops = assign_drops(pages, alone, dedup)
+        drops = assign_drops(pages, alone, dedup, hand_drops(HAND_LABELS))
         tmp = FEATURES_PATH.with_name(FEATURES_PATH.name + ".tmp")
         pq.write_table(views.to_arrow().cast(SCHEMA), tmp, compression="zstd")
         os.replace(tmp, FEATURES_PATH)
