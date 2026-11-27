@@ -168,7 +168,7 @@ A page detector sees the page, not the conversation that sent the user there. So
 | Column | Type | Meaning |
 | --- | --- | --- |
 | `threat` | str | `none`, `credential`, `wallet_secret`, `drainer`, `investment`, or `unknown`. `y` is 0 exactly when `threat` is `none`. `unknown` marks a harmful page whose class nobody checked. Every PhreshPhish phish starts as `unknown`. |
-| `crypto` | bool | The page is about crypto, by one frozen rule over the target and the text (C1). Among benign pages it marks the legitimate crypto services. |
+| `crypto` | bool | The page is about crypto, by one frozen rule over the target and the text (C1). Among benign pages it marks pages about crypto, crypto services and finance news alike. |
 | `subtype` | str or null | The source's own tag, such as `pig_butchering`, `giveaway`, `fake_exchange`, or `fake_app`. It is used for slices only. |
 
 A feed's or a dataset's label is a claim, as in U4. A unit that adds a source hand-checks a sample of it before any model uses it.
