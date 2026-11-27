@@ -157,3 +157,37 @@ def test_dom_paths_count_tag_attribute_and_comment_ngrams():
         murmurhash3_32(ngram, positive=True): n for ngram, n in expected.items()
     }
     assert pa.Table.from_pylist([row], schema=SCHEMA).num_rows == 1
+
+
+def test_a_phreshphish_page_gets_its_threat_from_its_label():
+    phish = static_view(page("https://login.example.com/", "<title>Sign in</title>"))
+    benign = static_view(page("https://example.com/", "<title>Home</title>", label="benign", target=None))
+
+    assert (phish["threat"], phish["subtype"]) == ("unknown", None)
+    assert (benign["threat"], benign["subtype"]) == ("none", None)
+
+
+def test_an_imported_page_keeps_its_threat_and_subtype():
+    row = static_view(page("https://x-trade.example/", "<p>Invest</p>", target=None) | {"threat": "investment", "subtype": "romance"})
+
+    assert (row["y"], row["threat"], row["subtype"]) == (1, "investment", "romance")
+    assert pa.Table.from_pylist([row], schema=SCHEMA).num_rows == 1
+
+
+def test_a_threat_that_contradicts_the_label_is_refused():
+    for label, threat in (("benign", "investment"), ("phish", "none"), ("phish", "scam")):
+        try:
+            static_view(page("https://example.com/", "", label=label) | {"threat": threat})
+        except ValueError:
+            continue
+        raise AssertionError(f"{label} with threat {threat} was accepted")
+
+
+def test_crypto_follows_the_frozen_rule():
+    by_target = static_view(page("https://trezor-start.example/", "<p>Welcome</p>", target="Trezor"))
+    by_text = static_view(page("https://news.example/", "<p>Bitcoin and Ethereum prices</p>", label="benign", target=None))
+    benign_target = static_view(page("https://trezor.io/", "<p>Welcome</p>", label="benign", target="trezor"))
+    plain = static_view(page("https://shop.example/", "<p>Buy shoes</p>", label="benign", target=None))
+
+    assert by_target["crypto"] and by_text["crypto"]
+    assert not benign_target["crypto"] and not plain["crypto"]

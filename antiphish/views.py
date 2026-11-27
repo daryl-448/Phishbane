@@ -11,6 +11,8 @@ import tldextract
 from selectolax.lexbor import LexborHTMLParser
 from sklearn.utils import murmurhash3_32
 
+from antiphish.crypto import is_crypto
+
 TEXT_CHARS = 2000
 TITLE_CHARS = 500
 MAX_DOMAINS = 100
@@ -45,8 +47,15 @@ SCHEMA = pa.schema(
         *((name, pa.float32() if name == "external_link_fraction" else pa.int32()) for name in NUMERIC),
         ("dom_keys", pa.list_(pa.uint32())),
         ("dom_counts", pa.list_(pa.uint32())),
+        ("threat", pa.string()),
+        ("crypto", pa.bool_()),
+        ("subtype", pa.string()),
     ]
 )
+
+# What the page asks the user to do (docs/DESIGN.md, Threat classes). y is 0 exactly when threat is none, and a phish
+# whose class nobody checked, such as every PhreshPhish phish, is unknown.
+THREATS = ("none", "credential", "wallet_secret", "drainer", "investment", "unknown")
 
 # Bundled suffix snapshot, no network. Private suffixes (pages.dev, github.io, ...) count as public, so the
 # registered domain of a page on a hosting platform is the tenant, not the platform.
@@ -143,6 +152,12 @@ def _dom_paths(tree) -> Counter:
 
 
 def static_view(page: dict) -> dict:
+    """A page's StaticView row. An imported page may carry `threat` and `subtype`; a PhreshPhish page carries neither,
+    so its threat comes from its label."""
+    y = _LABELS[page["label"]]
+    threat = page.get("threat") or ("unknown" if y else "none")
+    if threat not in THREATS or (threat == "none") == bool(y):
+        raise ValueError(f"threat {threat!r} does not fit label {page['label']!r}")
     url, html = page_url(page["url"]), page["html"] or ""
     host = url_host(url)
     domain = reg_domain(host) if host else ""
@@ -170,7 +185,7 @@ def static_view(page: dict) -> dict:
 
     row = {
         "sha256": page["sha256"],
-        "y": _LABELS[page["label"]],
+        "y": y,
         "target": page["target"],
         "date": page["date"],
         "url": url,
@@ -198,4 +213,7 @@ def static_view(page: dict) -> dict:
     tree.strip_tags(["script", "style", "noscript", "template"])
     body = tree.body or tree.root
     row["text"] = _squash(body.text(separator=" ", strip=True), TEXT_CHARS) if body else ""
+    row["threat"] = threat
+    row["crypto"] = is_crypto(y, page["target"], row["title"], row["text"])
+    row["subtype"] = page.get("subtype")
     return row
