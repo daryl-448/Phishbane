@@ -131,11 +131,14 @@ def crypto_bootstrap(benign: np.ndarray, slices: dict[str, np.ndarray]) -> dict[
 
 
 def share(flags: np.ndarray, ci95=None) -> dict:
-    """The share of pages flagged, with ci95 as its 95% interval, or Wilson's when ci95 is None. Null for no pages."""
+    """The share of pages flagged, with ci95 as its 95% interval, or Wilson's when ci95 is None. Null for no pages.
+
+    Wilson's bounds can land a rounding step outside [0, 1], as wilson(5, 5) does, so both bounds are clipped.
+    """
     if not len(flags):
         return {"rate": None, "ci95": [None, None]}
     lo, hi = wilson(int(flags.sum()), len(flags)) if ci95 is None else ci95
-    return {"rate": float(flags.mean()), "ci95": [lo, hi]}
+    return {"rate": float(flags.mean()), "ci95": [max(0.0, lo), min(1.0, hi)]}
 
 
 def json_safe(x):
@@ -178,9 +181,14 @@ def crypto_pages(path: Path, benign: list[str], phish: list[str]) -> tuple[dict[
     if not path.exists():
         sys.exit(f"{path} is missing: write it with scripts/crypto_tags.py")
     tags = pl.read_parquet(path)
+    if tags["sha256"].n_unique() != tags.height or tags["crypto"].null_count():
+        sys.exit(f"{path}: want one non-null crypto tag per sha256, rerun scripts/crypto_tags.py")
     crypto, ask = dict(tags.select("sha256", "crypto").iter_rows()), dict(tags.select("sha256", "ask").iter_rows())
     if untagged := len({*benign, *phish} - crypto.keys()):
         sys.exit(f"{path}: {untagged} benchmark rows have no crypto tag, rerun scripts/crypto_tags.py")
+    asks = {name.removeprefix("crypto/") for name in CRYPTO_SLICES if name.startswith("crypto/")}
+    if unasked := sum(crypto[sha] and ask[sha] not in asks for sha in phish):
+        sys.exit(f"{path}: {unasked} crypto phish have no ask in {sorted(asks)}, rerun scripts/crypto_tags.py")
     slices = {name: [] for name in CRYPTO_SLICES}
     for sha in phish:
         for name in ("crypto", f"crypto/{ask[sha]}") if crypto[sha] else ("not-crypto",):
@@ -365,9 +373,11 @@ def markdown(reports: list[dict]) -> str:
         "",
         "## Crypto slices of the full benchmark (C1)",
         "",
-        "A page is crypto by the frozen rule in antiphish/crypto.py, which also splits the crypto phish by what their saved "
-        "HTML asks for: a wallet secret, a password, or neither. A rate at a val threshold has a 95% Wilson interval, and a "
-        f"rate at a test FPR has a 95% percentile interval from {PAIRED_BOOTSTRAP:,} bootstrap replicates that each redraw "
+        "A page is crypto by the frozen rule in antiphish/crypto.py, which also splits the crypto phish by their saved HTML: "
+        "wallet_secret when the visible page names a seed, recovery, or secret phrase, a mnemonic, or a private key, even "
+        "to warn about one, else password when it has a password input, else neither. A rate at a val threshold has a 95% "
+        f"Wilson interval, and a rate at a test FPR has a 95% percentile interval from {PAIRED_BOOTSTRAP:,} bootstrap "
+        "replicates that each redraw "
         "benign.txt, set the threshold on the drawn pages, and redraw the slice's phish.",
         "",
         "| run | slice | phish | " + " | ".join(f"TPR@{f}" for f in fprs) + " | " + " | ".join(f"TPR@test {f}" for f in tfprs) + " |",

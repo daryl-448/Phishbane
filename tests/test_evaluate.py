@@ -233,7 +233,7 @@ CRYPTO_SECTION = """\
 
 ## Crypto slices of the full benchmark (C1)
 
-A page is crypto by the frozen rule in antiphish/crypto.py, which also splits the crypto phish by what their saved HTML asks for: a wallet secret, a password, or neither. A rate at a val threshold has a 95% Wilson interval, and a rate at a test FPR has a 95% percentile interval from 2,000 bootstrap replicates that each redraw benign.txt, set the threshold on the drawn pages, and redraw the slice's phish.
+A page is crypto by the frozen rule in antiphish/crypto.py, which also splits the crypto phish by their saved HTML: wallet_secret when the visible page names a seed, recovery, or secret phrase, a mnemonic, or a private key, even to warn about one, else password when it has a password input, else neither. A rate at a val threshold has a 95% Wilson interval, and a rate at a test FPR has a 95% percentile interval from 2,000 bootstrap replicates that each redraw benign.txt, set the threshold on the drawn pages, and redraw the slice's phish.
 
 | run | slice | phish | TPR@0.01 | TPR@0.001 | TPR@test 0.001 | TPR@test 0.0001 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -364,12 +364,57 @@ def test_crypto_slices_give_known_rates_and_intervals(world, tmp_path):
     assert slices["crypto"]["tpr@0.01"]["ci95"] == pytest.approx([0.3755283, 0.9637768], abs=1e-6)
     assert slices["crypto/wallet_secret"]["tpr@test0.001"]["ci95"] == [1.0, 1.0]
     assert slices["crypto/wallet_secret"]["tpr@test0.0001"]["ci95"] == [1.0, 1.0]
+    # Wilson's upper bound for 5 of 5 is 1.0000000000000002 before it is clipped.
+    assert slices["not-crypto"]["tpr@0.01"]["ci95"][1] == 1.0
 
     benign = report["crypto_benign"]
     assert benign["n"] == 3
     assert (benign["fpr@0.01"]["flagged"], benign["fpr@0.01"]["rate"]) == (2, pytest.approx(2 / 3))
+    # Wilson, k = 2, n = 3, z = 1.96: centre 0.5730823 and half-width 0.3654274.
+    assert benign["fpr@0.01"]["ci95"] == pytest.approx([0.207655, 0.9385097], abs=1e-6)
     assert (benign["fpr@0.001"]["flagged"], benign["fpr@0.001"]["rate"]) == (1, pytest.approx(1 / 3))
     assert "| run | crypto/wallet_secret | 2 | 1.0000 [" in (tmp_path / "report.md").read_text()
+
+
+def test_each_test_fpr_gets_the_interval_of_its_own_threshold(world, tmp_path, monkeypatch):
+    # Test benign b_i scores i, so test FPR 0.5 sets the threshold near 49 and 0.01 near 98 in every replicate.
+    # The wallet_secret phish p0 and p1 score 80: always above the first threshold, never above the second.
+    monkeypatch.setattr(evaluate, "TEST_FPRS", (0.5, 0.01))
+    run, args = world
+    test = pl.read_parquet(run / "scores-test.parquet")
+    spread = {f"b{i}": float(i) for i in range(100)} | {"p0": 80.0, "p1": 80.0}
+    test.with_columns(score=pl.col("sha256").replace_strict(spread, default=pl.col("score"))).write_parquet(
+        run / "scores-test.parquet"
+    )
+    write_tags(tmp_path / "tags.parquet", WORLD_CRYPTO)
+    evaluate.main([str(run), *args])
+    wallet = json.loads((run / "report.json").read_text())["crypto_slices"]["crypto/wallet_secret"]
+
+    assert wallet["tpr@test0.5"] == {"rate": 1.0, "ci95": [1.0, 1.0]}
+    assert wallet["tpr@test0.01"] == {"rate": 0.0, "ci95": [0.0, 0.0]}
+
+
+def test_duplicate_or_null_crypto_tags_fail(world, tmp_path):
+    run, args = world
+    rows = BENCHMARK_ROWS + ["p9"]
+    write_tags(tmp_path / "tags.parquet", rows=rows)
+    with pytest.raises(SystemExit, match="want one non-null crypto tag per sha256"):
+        evaluate.main([str(run), *args])
+
+    tags = pl.read_parquet(tmp_path / "tags.parquet").head(len(BENCHMARK_ROWS))
+    tags.with_columns(crypto=pl.when(pl.col("sha256") == "p9").then(None).otherwise(pl.col("crypto"))).write_parquet(
+        tmp_path / "tags.parquet"
+    )
+    with pytest.raises(SystemExit, match="want one non-null crypto tag per sha256"):
+        evaluate.main([str(run), *args])
+
+
+def test_crypto_phish_without_an_ask_fails(world, tmp_path):
+    run, args = world
+    write_tags(tmp_path / "tags.parquet", {"p0": None})
+
+    with pytest.raises(SystemExit, match="1 crypto phish have no ask"):
+        evaluate.main([str(run), *args])
 
 
 def test_crypto_tags_leave_every_earlier_number_unchanged(world, tmp_path):

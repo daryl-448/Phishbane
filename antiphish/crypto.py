@@ -86,15 +86,21 @@ def is_crypto(y: int, target: str | None, title: str | None, text: str | None) -
     return len(crypto_terms(f"{title or ''} {text or ''}")) >= 2
 
 
+def parse_html(html: str) -> LexborHTMLParser:
+    """Parse saved HTML, never executing or following it, with each <option> renamed as views.static_view does."""
+    return LexborHTMLParser(_OPTION.sub(r"<\1x-\2", html))
+
+
 def asks_for(html: str) -> Ask:
-    """wallet_secret when the visible page names one, else password when it has a password input, else neither.
+    """wallet_secret when the visible page names one, else password when the HTML has a password input, else neither.
 
     The visible page is the title, the text outside script, style, noscript and template, the placeholder, name, id
     and aria-label of each input and textarea, and the text of each label, with whitespace collapsed. Wallet libraries
-    such as ethers.js hold "mnemonic" in their code, so script text does not count. wallet_secret wins over password
-    because a private-key field is often type=password.
+    such as ethers.js hold "mnemonic" in their code, so script text does not count. The password check counts every
+    input, as n_password_inputs in views.static_view does, so one inside noscript counts too. wallet_secret wins over
+    password because a private-key field is often type=password.
     """
-    tree = LexborHTMLParser(_OPTION.sub(r"<\1x-\2", html))
+    tree = parse_html(html)
     has_password = any((i.attributes.get("type") or "").strip().lower() == "password" for i in tree.css("input"))
     tree.strip_tags(["script", "style", "noscript", "template"])
     title, body = tree.css_first("title"), tree.body or tree.root

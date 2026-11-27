@@ -4,8 +4,9 @@
 
 Reads the benchmark phish list, the test feature shards, and the saved HTML in the raw test shards. It reads no
 score. A page names connecting a wallet when its title or text matches CONNECT. The digest of a page holds its URL,
-title, text, form fields, external script hosts, and the inline script text around each wallet method name, so a
-labeler can tell a drainer from a page that only asks for a secret without running the page. The saved HTML is
+title, text, form fields, the domains of its script files, the inline script text around each wallet method name, and
+the wallet method names elsewhere in the HTML, such as an onclick attribute, so a labeler can tell a drainer from a
+page that only asks for a secret without running the page. docs/PLAN.md (C1) defines the labels. The saved HTML is
 parsed, never executed or followed. Writes <out>/digests-seed-<seed>.md, and <out>/labels-seed-<seed>.tsv to fill in
 unless that file exists, so a rerun keeps the hand labels.
 """
@@ -18,11 +19,13 @@ os.environ.setdefault("ARROW_DEFAULT_MEMORY_POOL", "system")
 import argparse
 import random
 import re
+import sys
 from pathlib import Path
 
 import polars as pl
 import pyarrow.parquet as pq
-from selectolax.lexbor import LexborHTMLParser
+
+from antiphish.crypto import parse_html
 
 ROOT = Path(__file__).resolve().parent.parent
 CONNECT = re.compile(r"connect wallet|wallet connect|walletconnect|connect (?:your|a) wallet", re.I)
@@ -59,7 +62,7 @@ def saved_html(raw: Path, shas: set[str]) -> dict[str, str]:
 
 
 def digest(row: dict, html: str) -> str:
-    tree = LexborHTMLParser(html)
+    tree = parse_html(html)
     fields = []
     for node in tree.css("input, textarea, select, button"):
         attrs = " ".join(f'{a}="{v[:60]}"' for a in FIELD_ATTRS if (v := (node.attributes.get(a) or "").strip()))
@@ -69,6 +72,8 @@ def digest(row: dict, html: str) -> str:
     matches = [(code, m) for code in inline for m in WALLET_CALLS.finditer(code)][:MAX_HITS]
     hits = [" ".join(code[max(0, m.start() - CONTEXT):m.end() + CONTEXT].split()) for code, m in matches]
     names = sorted({m.group(0) for code in inline for m in WALLET_CALLS.finditer(code)}, key=str.lower)
+    tree.strip_tags(["script"])
+    elsewhere = sorted({m.group(0) for m in WALLET_CALLS.finditer(tree.html or "")}, key=str.lower)
     lines = [
         f"## {row['sha256']}",
         "",
@@ -76,8 +81,9 @@ def digest(row: dict, html: str) -> str:
         f"- target: {row['target']}, date: {row['date']}, HTML {len(html):,} chars",
         f"- title: {row['title']!r}",
         f"- forms {row['n_forms']}, inputs {row['n_inputs']}, password inputs {row['n_password_inputs']}",
-        f"- external script hosts: {row['script_domains'] or 'none'}",
+        f"- script file domains, own domain included: {row['script_domains'] or 'none'}",
         f"- inline scripts: {len(inline)}, {sum(map(len, inline)):,} chars; wallet names in them: {', '.join(names) or 'none'}",
+        f"- wallet names outside scripts: {', '.join(elsewhere) or 'none'}",
         "",
         "Text:",
         "",
@@ -111,6 +117,8 @@ def main(argv: list[str] | None = None) -> None:
     rows = pl.read_parquet(args.features / "test-*.parquet", columns=cols).filter(pl.col("sha256").is_in(chosen))
     rows = {r["sha256"]: r for r in rows.iter_rows(named=True)}
     html = saved_html(args.raw, set(chosen))
+    if missing := len(set(chosen) - html.keys()):
+        sys.exit(f"{args.raw}: {missing} sampled pages have no HTML row")
 
     args.out.mkdir(parents=True, exist_ok=True)
     head = [f"# C1 wallet-connect sample, seed {args.seed}", "",
@@ -118,7 +126,7 @@ def main(argv: list[str] | None = None) -> None:
     (args.out / f"digests-seed-{args.seed}.md").write_text("\n".join(head + [digest(rows[s], html[s] or "") for s in chosen]))
     labels = args.out / f"labels-seed-{args.seed}.tsv"
     if not labels.exists():
-        labels.write_text("sha256\tlabel\tevidence\n" + "".join(f"{s}\t\t\n" for s in chosen))
+        labels.write_text("sha256\tlabel\tevidence\texternal_scripts\n" + "".join(f"{s}\t\t\t\n" for s in chosen))
     print(f"{len(pages)} pages name connecting a wallet; wrote {len(chosen)} digests to {args.out}, labels in {labels}")
 
 

@@ -60,3 +60,14 @@ def test_wallet_words_after_the_first_2000_characters_of_text_ask_for_a_wallet_s
 def test_wallet_words_in_a_label_or_the_title_ask_for_a_wallet_secret():
     assert asks_for(page('<label for="k">Mnemonic</label><input id="k" type="text">')) == "wallet_secret"
     assert asks_for(page("<p>Continue</p>", title="Import secret phrase")) == "wallet_secret"
+
+
+def test_wallet_words_in_an_aria_label_or_a_field_name_ask_for_a_wallet_secret():
+    assert asks_for(page('<p>Continue</p><input aria-label="Secret phrase">')) == "wallet_secret"
+    assert asks_for(page('<p>Continue</p><textarea name="mnemonic"></textarea>')) == "wallet_secret"
+
+
+def test_wallet_words_only_in_style_noscript_or_template_ask_for_neither():
+    assert asks_for(page("<style>/* seed phrase */</style><p>Continue</p>")) == "neither"
+    assert asks_for(page("<noscript>Enter your seed phrase</noscript><p>Continue</p>")) == "neither"
+    assert asks_for(page("<template><p>Your recovery phrase</p></template><p>Continue</p>")) == "neither"
