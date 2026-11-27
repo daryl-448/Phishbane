@@ -53,7 +53,7 @@ These counts read labels and text only, never model scores. `prototypes/crypto-r
 
 | Paper | Venue | What it covers | Data released | Verdict for us |
 | --- | --- | --- | --- | --- |
-| TxPhishScope (He et al.) | ACM CCS 2023 `[S]` | Sites that get a victim to sign an approval, a permit, a transfer, or an NFT order `[S]` | [blocksecteam/TxPhishScope](https://github.com/blocksecteam/TxPhishScope) holds 26,333 site URLs from 2022-11-25 to 2023-07-31. Screenshots and site files sit on an external OneDrive link, which was not opened. The repo has no license file. `[S]` | A test set of URLs that are too old to crawl live. The OneDrive pages would be page data if the link still works. `[I]` |
+| TxPhishScope (He et al.) | ACM CCS 2023 `[S]` | Sites that get a victim to sign an approval, a permit, a transfer, or an NFT order `[S]` | [blocksecteam/TxPhishScope](https://github.com/blocksecteam/TxPhishScope) holds 26,333 site URLs from 2022-11-25 to 2023-07-31. Screenshots and site files sat on an external OneDrive link. The repo has no license file. `[S]` On 2026-11-27 the link still opened, but SharePoint reported the shared folder with 0 items, last modified on 2026-08-11. | A test set of URLs that are too old to crawl live. Its pages are no longer shared. `[I]` |
 | PTXPhish, "Dissecting Payload-based Transaction Phishing on Ethereum" (Chen et al.) | NDSS 2025 `[S]` | Approval, permit, NFT-order, and address-poisoning transactions `[S]` | [HypoopyH/PTXPhish](https://github.com/HypoopyH/PTXPhish) holds 5,000 phishing and 13,557 benign transactions in xlsx files, with no license `[S]` | On-chain only. It tells the hook which signing calls matter. `[I]` |
 | "Unmasking the Shadow Economy: A Deep Dive into Drainer-as-a-Service Phishing on Ethereum" (He et al.) | ACM IMC 2025 `[S]` | Drainer-as-a-service operators and their affiliates `[S]` | [blocksecteam/DaaS_dataset](https://github.com/blocksecteam/DaaS_dataset) holds operator and affiliate addresses and profit-sharing transactions only. The paper's 867 drainer-kit file fingerprints and 32,819 drainer sites are not released. `[S]` | Not page data. The unreleased fingerprints and sites are the most useful drainer page data found. `[I]` |
 | CtPhishCapture, "Uncovering Credential-Theft-Based Phishing Scams Targeting Cryptocurrency Wallets" (Jiang et al.) | NDSS 2026 `[S]` | 5,138 sites and 10,612 apps that steal recovery phrases and private keys, from 2024-06-23 to 2024-12-15. The sites mimic 28 wallet brands. `[S]` | None. The paper has no availability statement, and the NDSS page lists no artifact. `[S]` | Design reference only (below). |
@@ -86,10 +86,10 @@ These are the only public sources of crypto scam page content found. C2 in [PLAN
 | ScamWeb, crypto investment | 793 | Shared benign set of 2,242, other topics | MHTML and screenshot, with 176 archives in the whole set marked untrusted | Annotations CC BY 4.0 | Test |
 | ScamWeb, online investment | 330 | Same | Same | Same | Test |
 | ScamWeb, romance | 21 | Same | Same | Same | Too small to slice |
-| TxPhishScope | Up to 26,333 | None | Screenshots and site files on OneDrive | No license | Check the link first |
+| TxPhishScope | Up to 26,333 | None | None now. The OneDrive folder was empty on 2026-11-27. | No license | Ask the authors |
 | PhreshPhish, crypto slice | 5,065 benchmark phish with a crypto-brand target | 255 benchmark benign pages with crypto terms | HTML | As U0 | C1 |
 
-No public HTML of drainer pages was found, apart from TxPhishScope's unchecked OneDrive. So the `drainer` class depends on our own captures (C5). `[I]`
+No public HTML of drainer pages was found. TxPhishScope's OneDrive folder was empty when C2 checked it on 2026-11-27. So the `drainer` class depends on our own captures (C5). `[I]`
 
 ## Live lists for the crawler
 
