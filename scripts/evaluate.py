@@ -1,9 +1,10 @@
 """Compare runs on the PhreshPhish benchmarks.
 
-Reads only runs/<model>/scores-{val,test}.parquet, labels and targets from the feature shards, and the benchmark
-lists. A row is flagged as phish when its score is above a threshold. Thresholds picked on val show what a deployed
-model would do. Thresholds picked on the test benign list compare models at the same test FPR, free of val noise.
-Writes runs/<model>/report.json for each run and one comparison across runs to runs/report.md.
+Reads only runs/<model>/scores-{val,test}.parquet, labels and targets from the feature shards, the benchmark lists,
+and the crypto tags that scripts/crypto_tags.py writes. A row is flagged as phish when its score is above a threshold.
+Thresholds picked on val show what a deployed model would do. Thresholds picked on the test benign list compare models
+at the same test FPR, free of val noise. Writes runs/<model>/report.json for each run and one comparison across runs
+to runs/report.md.
 """
 
 import argparse
@@ -16,6 +17,7 @@ import polars as pl
 from sklearn.metrics import precision_recall_curve
 
 from antiphish.splits import split_val
+from capture_review import wilson
 
 ROOT = Path(__file__).resolve().parent.parent
 VAL_FPRS = (1e-2, 1e-3)
@@ -23,6 +25,8 @@ TEST_FPRS = (1e-3, 1e-4)
 RECALL = 0.90
 BOOTSTRAP = 10_000
 PAIRED_BOOTSTRAP = 2_000
+CRYPTO_SLICES = ("crypto", "crypto/wallet_secret", "crypto/password", "crypto/neither", "not-crypto")
+CRYPTO_SEED = 1
 
 
 def threshold_at_fpr(benign: np.ndarray, fpr: float) -> float:
@@ -104,6 +108,36 @@ def paired_differences(scores: dict[str, tuple[np.ndarray, np.ndarray, np.ndarra
     return out
 
 
+def crypto_bootstrap(benign: np.ndarray, slices: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """The 2.5 and 97.5 percentiles of each slice's TPR at each test FPR, over PAIRED_BOOTSTRAP replicates.
+
+    A replicate draws benign.txt pages with replacement, sets each threshold on the drawn scores with threshold_at_fpr,
+    and draws each slice's phish pages with replacement. Every slice of a replicate shares its benign draw. The
+    generator has its own seed, so the draws of evaluate_run's other intervals are unchanged. An empty slice gets NaN.
+    """
+    order = np.argsort(benign)
+    benign_sorted = benign[order]
+    replicates = {name: np.full((PAIRED_BOOTSTRAP, len(TEST_FPRS)), np.nan) for name in slices}
+    rng = np.random.default_rng(CRYPTO_SEED)
+    for i in range(PAIRED_BOOTSTRAP):
+        weights = np.bincount(rng.integers(0, len(benign), len(benign)), minlength=len(benign))
+        drawn = np.repeat(benign_sorted, weights[order])
+        thresholds = [threshold_at_fpr(drawn, fpr) for fpr in TEST_FPRS]
+        for name, phish in slices.items():
+            if len(phish):
+                w = np.bincount(rng.integers(0, len(phish), len(phish)), minlength=len(phish))
+                replicates[name][i] = [w @ (phish > t) / len(phish) for t in thresholds]
+    return {name: np.percentile(r, [2.5, 97.5], axis=0) for name, r in replicates.items()}
+
+
+def share(flags: np.ndarray, ci95=None) -> dict:
+    """The share of pages flagged, with ci95 as its 95% interval, or Wilson's when ci95 is None. Null for no pages."""
+    if not len(flags):
+        return {"rate": None, "ci95": [None, None]}
+    lo, hi = wilson(int(flags.sum()), len(flags)) if ci95 is None else ci95
+    return {"rate": float(flags.mean()), "ci95": [lo, hi]}
+
+
 def json_safe(x):
     """NaN and infinity become null; strict JSON parsers reject bare NaN tokens."""
     if isinstance(x, dict):
@@ -139,7 +173,24 @@ def read_test_scores(run: Path) -> dict[str, float]:
     return dict(pl.read_parquet(run / "scores-test.parquet").select("sha256", "score").iter_rows())
 
 
-def evaluate_run(run: Path, labels: pl.DataFrame, val_ids: pl.DataFrame, seen_brands, benign, benchmarks) -> dict:
+def crypto_pages(path: Path, benign: list[str], phish: list[str]) -> tuple[dict[str, list[str]], list[str]]:
+    """The phish.txt pages of each of CRYPTO_SLICES, and the benign.txt pages tagged crypto, from the tags at path."""
+    if not path.exists():
+        sys.exit(f"{path} is missing: write it with scripts/crypto_tags.py")
+    tags = pl.read_parquet(path)
+    crypto, ask = dict(tags.select("sha256", "crypto").iter_rows()), dict(tags.select("sha256", "ask").iter_rows())
+    if untagged := len({*benign, *phish} - crypto.keys()):
+        sys.exit(f"{path}: {untagged} benchmark rows have no crypto tag, rerun scripts/crypto_tags.py")
+    slices = {name: [] for name in CRYPTO_SLICES}
+    for sha in phish:
+        for name in ("crypto", f"crypto/{ask[sha]}") if crypto[sha] else ("not-crypto",):
+            slices[name].append(sha)
+    return slices, [sha for sha in benign if crypto[sha]]
+
+
+def evaluate_run(
+    run: Path, labels: pl.DataFrame, val_ids: pl.DataFrame, seen_brands, benign, benchmarks, crypto_slices, crypto_benign
+) -> dict:
     val_scores = pl.read_parquet(run / "scores-val.parquet")
     if val_scores["sha256"].n_unique() != val_scores.height or set(val_scores["sha256"]) != set(val_ids["sha256"]):
         sys.exit(f"{run}: scores-val.parquet must hold exactly one score per row of the current val split")
@@ -183,6 +234,20 @@ def evaluate_run(run: Path, labels: pl.DataFrame, val_ids: pl.DataFrame, seen_br
         slices[name] = {"n": len(phish)} | {f"tpr@{fpr:g}": float((phish > t).mean()) for fpr, t in thresholds.items()}
         slices[name] |= {f"tpr@test{fpr:g}": float((phish > t).mean()) for fpr, t in test_thresholds.items()}
 
+    crypto_phish = {name: lookup(test, shas) for name, shas in crypto_slices.items()}
+    intervals = crypto_bootstrap(benign_scores, crypto_phish)
+    crypto = {}
+    for name, phish in crypto_phish.items():
+        crypto[name] = {"n": len(phish)} | {f"tpr@{fpr:g}": share(phish > t) for fpr, t in thresholds.items()}
+        crypto[name] |= {
+            f"tpr@test{fpr:g}": share(phish > t, intervals[name][:, j]) for j, (fpr, t) in enumerate(test_thresholds.items())
+        }
+    crypto_benign_scores = lookup(test, crypto_benign)
+    crypto_benign_rates = {"n": len(crypto_benign_scores)} | {
+        f"fpr@{fpr:g}": {"flagged": int((crypto_benign_scores > t).sum())} | share(crypto_benign_scores > t)
+        for fpr, t in thresholds.items()
+    }
+
     transfer = [
         {
             "val_fpr_target": fpr,
@@ -200,6 +265,8 @@ def evaluate_run(run: Path, labels: pl.DataFrame, val_ids: pl.DataFrame, seen_br
         "thresholds": transfer,
         "base_rates": by_rate,
         "slices": slices,
+        "crypto_slices": crypto,
+        "crypto_benign": crypto_benign_rates,
     }
 
 
@@ -209,6 +276,12 @@ def cell(s: dict) -> str:
     if s["n"] == 1:
         return f"{s['mean']:.4f}"
     return f"{s['mean']:.4f} [{s['ci95'][0]:.4f}, {s['ci95'][1]:.4f}]"
+
+
+def interval(c: dict) -> str:
+    if c["rate"] is None:
+        return "undefined"
+    return f"{c['rate']:.4f} [{c['ci95'][0]:.4f}, {c['ci95'][1]:.4f}]"
 
 
 def markdown(reports: list[dict]) -> str:
@@ -287,6 +360,31 @@ def markdown(reports: list[dict]) -> str:
     for r in reports:
         for name, s in r["slices"].items():
             lines.append("| " + " | ".join([r["run"], name, str(s["n"])] + ["undefined" if s[k] is None else f"{s[k]:.4f}" for k in keys]) + " |")
+
+    lines += [
+        "",
+        "## Crypto slices of the full benchmark (C1)",
+        "",
+        "A page is crypto by the frozen rule in antiphish/crypto.py, which also splits the crypto phish by what their saved "
+        "HTML asks for: a wallet secret, a password, or neither. A rate at a val threshold has a 95% Wilson interval, and a "
+        f"rate at a test FPR has a 95% percentile interval from {PAIRED_BOOTSTRAP:,} bootstrap replicates that each redraw "
+        "benign.txt, set the threshold on the drawn pages, and redraw the slice's phish.",
+        "",
+        "| run | slice | phish | " + " | ".join(f"TPR@{f}" for f in fprs) + " | " + " | ".join(f"TPR@test {f}" for f in tfprs) + " |",
+        "|" + " --- |" * (3 + len(keys)),
+    ]
+    for r in reports:
+        for name, s in r["crypto_slices"].items():
+            lines.append("| " + " | ".join([r["run"], name, str(s["n"])] + [interval(s[k]) for k in keys]) + " |")
+    lines += [
+        "",
+        "| run | crypto benign pages | " + " | ".join(f"flagged@{f} | FPR@{f}" for f in fprs) + " |",
+        "|" + " --- |" * (2 + 2 * len(fprs)),
+    ]
+    for r in reports:
+        b = r["crypto_benign"]
+        cells = [x for f in fprs for x in (str(b[f"fpr@{f}"]["flagged"]), interval(b[f"fpr@{f}"]))]
+        lines.append("| " + " | ".join([r["run"], str(b["n"])] + cells) + " |")
     return "\n".join(lines) + "\n"
 
 
@@ -296,6 +394,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--features", type=Path, default=ROOT / "data" / "features")
     ap.add_argument("--benchmark", type=Path, default=ROOT / "data" / "raw" / "benchmark")
     ap.add_argument("--out", type=Path, default=ROOT / "runs" / "report.md")
+    ap.add_argument("--crypto-tags", type=Path, default=ROOT / "data" / "crypto" / "tags-test.parquet")
     ap.add_argument("--ref", help="folder name of one of the runs; adds each other run's paired difference to it")
     args = ap.parse_args(argv)
     if args.ref is not None and args.ref not in [run.name for run in args.runs]:
@@ -308,8 +407,12 @@ def main(argv: list[str] | None = None) -> None:
     labels = pl.concat([train, pl.read_parquet(args.features / "test-*.parquet", columns=columns)])
     seen_brands = set(train.filter(pl.col("y") == 1)["target"].drop_nulls().to_list()) - {"other"}
     benign, benchmarks = read_list(args.benchmark / "benign.txt"), load_benchmarks(args.benchmark)
+    crypto_slices, crypto_benign = crypto_pages(args.crypto_tags, benign, benchmarks["full"][0])
 
-    reports = [json_safe(evaluate_run(run, labels, val_ids, seen_brands, benign, benchmarks)) for run in args.runs]
+    reports = [
+        json_safe(evaluate_run(run, labels, val_ids, seen_brands, benign, benchmarks, crypto_slices, crypto_benign))
+        for run in args.runs
+    ]
     if args.ref is not None:
         low = next(iter(benchmarks))
         scores = {}

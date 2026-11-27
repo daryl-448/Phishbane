@@ -22,6 +22,18 @@ def scores(pairs):
     return pl.DataFrame(pairs, schema={"sha256": pl.String, "score": pl.Float64}, orient="row")
 
 
+BENCHMARK_ROWS = [f"b{i}" for i in range(100)] + [f"p{i}" for i in range(10)]
+
+
+def write_tags(path, crypto=None, rows=BENCHMARK_ROWS):
+    """One tag per row: crypto when the row is a key of crypto, with its value as the ask."""
+    crypto = crypto or {}
+    pl.DataFrame(
+        {"sha256": rows, "crypto": [s in crypto for s in rows], "ask": [crypto.get(s) for s in rows]},
+        schema={"sha256": pl.String, "crypto": pl.Boolean, "ask": pl.String},
+    ).write_parquet(path)
+
+
 @pytest.fixture
 def world(tmp_path):
     """Val benign scores 0..999, so val FPR 1e-2 gives threshold 989 and 1e-3 gives 998.
@@ -48,7 +60,9 @@ def world(tmp_path):
     (bench / "phish.txt").write_text("\n".join(f"p{i}" for i in range(10)))
     (bench / "benchmark-005" / "0.txt").write_text("p0\np4")
     (bench / "benchmark-005" / "1.txt").write_text("p8\np9")
-    return run, ["--features", str(feats), "--benchmark", str(bench), "--out", str(tmp_path / "report.md")]
+    write_tags(tmp_path / "tags.parquet")
+    args = ["--features", str(feats), "--benchmark", str(bench), "--out", str(tmp_path / "report.md")]
+    return run, [*args, "--crypto-tags", str(tmp_path / "tags.parquet")]
 
 
 def test_known_scores_give_known_rates(world):
@@ -213,12 +227,33 @@ TPR@x uses the threshold picked at val FPR x. TPR@test x uses the threshold at t
 | run | other | 2 | 0.5000 | 0.5000 | 0.5000 | 0.5000 |
 """
 
+# The world tags no page as crypto, so not-crypto is all 10 phish: 9 pass the val threshold at 1e-2 and 5 pass each
+# other threshold. The Wilson cells follow from those counts; the test-FPR intervals come from the seeded bootstrap.
+CRYPTO_SECTION = """\
+
+## Crypto slices of the full benchmark (C1)
+
+A page is crypto by the frozen rule in antiphish/crypto.py, which also splits the crypto phish by what their saved HTML asks for: a wallet secret, a password, or neither. A rate at a val threshold has a 95% Wilson interval, and a rate at a test FPR has a 95% percentile interval from 2,000 bootstrap replicates that each redraw benign.txt, set the threshold on the drawn pages, and redraw the slice's phish.
+
+| run | slice | phish | TPR@0.01 | TPR@0.001 | TPR@test 0.001 | TPR@test 0.0001 |
+| --- | --- | --- | --- | --- | --- | --- |
+| run | crypto | 0 | undefined | undefined | undefined | undefined |
+| run | crypto/wallet_secret | 0 | undefined | undefined | undefined | undefined |
+| run | crypto/password | 0 | undefined | undefined | undefined | undefined |
+| run | crypto/neither | 0 | undefined | undefined | undefined | undefined |
+| run | not-crypto | 10 | 0.9000 [0.5958, 0.9821] | 0.5000 [0.2366, 0.7634] | 0.5000 [0.2000, 1.0000] | 0.5000 [0.2000, 1.0000] |
+
+| run | crypto benign pages | flagged@0.01 | FPR@0.01 | flagged@0.001 | FPR@0.001 |
+| --- | --- | --- | --- | --- | --- |
+| run | 0 | 0 | undefined | 0 | undefined |
+"""
+
 
 def test_report_without_ref_is_unchanged(world, tmp_path):
     run, args = world
     evaluate.main([str(run), *args])
 
-    assert (tmp_path / "report.md").read_text() == REPORT_BEFORE_REF
+    assert (tmp_path / "report.md").read_text() == REPORT_BEFORE_REF + CRYPTO_SECTION
     assert "paired" not in json.loads((run / "report.json").read_text())
 
 
@@ -293,3 +328,75 @@ def test_ref_must_name_a_run(world):
     run, args = world
     with pytest.raises(SystemExit):
         evaluate.main([str(run), *args, "--ref", "nope"])
+
+
+WORLD_CRYPTO = {  # sha256: ask, None for a benign page
+    "p0": "wallet_secret", "p1": "wallet_secret", "p4": "password", "p8": "neither", "p9": "neither",
+    "b97": None, "b98": None, "b99": None,
+}
+
+
+def test_crypto_slices_give_known_rates_and_intervals(world, tmp_path):
+    # Thresholds as in the world: 989 at val FPR 1e-2, 998 at 1e-3, and 999 (the top test benign) at both test FPRs.
+    # crypto: p0 p1 p8 at 1000, p4 at 995, p9 at 500, so 4/5 pass 989 and 3/5 pass 998 and 999.
+    # wallet_secret: p0 p1 at 1000, above every benign page, so every replicate's TPR is 1.
+    # password: p4 at 995 passes 989 only. neither: p8 passes everything and p9 nothing.
+    # not-crypto: p2 p3 at 1000 and p5 p6 p7 at 995, so 5/5 pass 989 and 2/5 pass 998 and 999.
+    # Crypto benign: b97 at 0, b98 at 990, b99 at 999, so 2 are above 989 and 1 above 998.
+    run, args = world
+    write_tags(tmp_path / "tags.parquet", WORLD_CRYPTO)
+    evaluate.main([str(run), *args])
+    report = json.loads((run / "report.json").read_text())
+    slices = report["crypto_slices"]
+
+    assert list(slices) == ["crypto", "crypto/wallet_secret", "crypto/password", "crypto/neither", "not-crypto"]
+    rates = {name: [s["n"]] + [s[k]["rate"] for k in ("tpr@0.01", "tpr@0.001", "tpr@test0.001", "tpr@test0.0001")]
+             for name, s in slices.items()}
+    assert rates == {
+        "crypto": [5, 0.8, 0.6, 0.6, 0.6],
+        "crypto/wallet_secret": [2, 1.0, 1.0, 1.0, 1.0],
+        "crypto/password": [1, 1.0, 0.0, 0.0, 0.0],
+        "crypto/neither": [2, 0.5, 0.5, 0.5, 0.5],
+        "not-crypto": [5, 1.0, 0.4, 0.4, 0.4],
+    }
+    # Wilson, k = 4, n = 5, z = 1.96: centre (0.8 + 3.8416 / 10) / (1 + 3.8416 / 5) = 0.6696526, half-width
+    # 1.96 * sqrt(0.8 * 0.2 / 5 + 3.8416 / 100) / (1 + 3.8416 / 5) = 0.2941243.
+    assert slices["crypto"]["tpr@0.01"]["ci95"] == pytest.approx([0.3755283, 0.9637768], abs=1e-6)
+    assert slices["crypto/wallet_secret"]["tpr@test0.001"]["ci95"] == [1.0, 1.0]
+    assert slices["crypto/wallet_secret"]["tpr@test0.0001"]["ci95"] == [1.0, 1.0]
+
+    benign = report["crypto_benign"]
+    assert benign["n"] == 3
+    assert (benign["fpr@0.01"]["flagged"], benign["fpr@0.01"]["rate"]) == (2, pytest.approx(2 / 3))
+    assert (benign["fpr@0.001"]["flagged"], benign["fpr@0.001"]["rate"]) == (1, pytest.approx(1 / 3))
+    assert "| run | crypto/wallet_secret | 2 | 1.0000 [" in (tmp_path / "report.md").read_text()
+
+
+def test_crypto_tags_leave_every_earlier_number_unchanged(world, tmp_path):
+    run, args = world
+    earlier = ("run", "val_rows", "benchmark_rows", "thresholds", "base_rates", "slices")
+
+    def outputs():
+        evaluate.main([str(run), *args])
+        report = json.loads((run / "report.json").read_text())
+        return json.dumps({k: report[k] for k in earlier}), (tmp_path / "report.md").read_text().split("\n## Crypto")[0]
+
+    without = outputs()
+    write_tags(tmp_path / "tags.parquet", WORLD_CRYPTO)
+    assert outputs() == without
+
+
+def test_benchmark_row_without_crypto_tag_fails(world, tmp_path):
+    run, args = world
+    write_tags(tmp_path / "tags.parquet", rows=BENCHMARK_ROWS[:-1])
+
+    with pytest.raises(SystemExit, match="1 benchmark rows have no crypto tag, rerun scripts/crypto_tags.py"):
+        evaluate.main([str(run), *args])
+
+
+def test_missing_crypto_tags_fail(world, tmp_path):
+    run, args = world
+    (tmp_path / "tags.parquet").unlink()
+
+    with pytest.raises(SystemExit, match="write it with scripts/crypto_tags.py"):
+        evaluate.main([str(run), *args])
