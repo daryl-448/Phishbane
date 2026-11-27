@@ -1,3 +1,4 @@
+import random
 from pathlib import Path
 
 import pyarrow as pa
@@ -92,10 +93,53 @@ def test_null_html_counts_as_missing(world):
         crypto_sample.main(args)
 
 
-def test_a_benchmark_phish_without_a_feature_row_fails(world):
+@pytest.mark.parametrize("listed", ["p0\np1\np2\np9\n", "p0\np1\np2\n"])
+def test_a_missing_or_duplicate_feature_row_fails(world, listed):
     _, _, args = world
-    bench = args[args.index("--benchmark") + 1]
-    (Path(bench) / "phish.txt").write_text("p0\np1\np2\np9\n")
+    feats, bench = Path(args[args.index("--features") + 1]), Path(args[args.index("--benchmark") + 1])
+    (bench / "phish.txt").write_text(listed)
+    if listed.count("\n") == 3:
+        pq.write_table(pa.Table.from_pylist([static_view(raw_page(*PAGES[0]))], schema=SCHEMA), feats / "test-001.parquet")
 
-    with pytest.raises(SystemExit, match="found phish feature rows for 3 of the 4 benchmark phish"):
+    with pytest.raises(SystemExit, match="want one phish feature row per benchmark phish"):
         crypto_sample.main(args)
+
+
+def test_page_text_cannot_render_as_markdown():
+    page = raw_page("p8", "phish", "MetaMask", "<p>Connect wallet ![x](https://img.invalid/a.png) ```` [y](https://img.invalid/b)</p>")
+    lines = crypto_sample.digest(static_view(page), page["html"]).splitlines()
+
+    fence, body = lines[2], lines[3:-1]
+    assert lines[:2] == ["## p8", ""] and lines[-1] == fence and fence == "`" * 5
+    assert any("![x](https://img.invalid/a.png)" in line for line in body)
+    assert not any(line.startswith("```") for line in body)
+
+
+def test_the_sample_follows_the_seed_and_matches_titles_in_every_shard(tmp_path):
+    feats, raw, bench = tmp_path / "features", tmp_path / "raw", tmp_path / "benchmark"
+    for d in (feats, raw, bench):
+        d.mkdir()
+    pages = [raw_page(f"c{i}", "phish", "MetaMask", "<p>Connect wallet</p>") for i in range(5)]
+    titled = raw_page("c5", "phish", "MetaMask", "<p>Continue</p>")
+    pages.append(titled | {"html": titled["html"].replace("<title>Page c5</title>", "<title>Connect your wallet</title>")})
+    pq.write_table(pa.Table.from_pylist([static_view(p) for p in pages], schema=SCHEMA), feats / "test-000.parquet")
+    pq.write_table(pa.Table.from_pylist(pages[:3], schema=RAW_SCHEMA), raw / "test-000.parquet")
+    pq.write_table(pa.Table.from_pylist(pages[3:], schema=RAW_SCHEMA), raw / "test-001.parquet")
+    (bench / "phish.txt").write_text("".join(f"{p['sha256']}\n" for p in pages))
+    common = ["--features", str(feats), "--raw", str(raw), "--benchmark", str(bench)]
+
+    crypto_sample.main(["--seed", "1", "--out", str(tmp_path / "all"), *common])
+    assert "6 of the 6 benchmark phish" in (tmp_path / "all" / "digests-seed-1.md").read_text()
+    for seed in (7, 8):
+        crypto_sample.main(["--seed", str(seed), "--n", "2", "--out", str(tmp_path / str(seed)), *common])
+        drawn = (tmp_path / str(seed) / f"labels-seed-{seed}.tsv").read_text().split()[4:]
+        assert drawn == sorted(random.Random(seed).sample([f"c{i}" for i in range(6)], 2))
+
+
+def test_inline_script_hits_stop_at_max_hits_over_all_scripts():
+    calls = "provider.request({method: 'personal_sign'});" * 7
+    page = raw_page("p7", "phish", "MetaMask", f"<p>Connect wallet</p><script>{calls}</script><script>{calls}</script>")
+    lines = crypto_sample.digest(static_view(page), page["html"]).splitlines()
+
+    hits = lines[lines.index("Inline script around wallet names:") + 1:-1]
+    assert len(hits) == crypto_sample.MAX_HITS == 12

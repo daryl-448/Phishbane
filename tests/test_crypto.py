@@ -1,6 +1,8 @@
 import hashlib
 
 from antiphish.crypto import CRYPTO_TARGETS, TERMS, WALLET_SECRET, asks_for, crypto_terms, is_crypto, parse_html, target_key
+from antiphish.views import static_view
+from test_crypto_tags import raw_page
 
 
 def test_the_frozen_lists_are_unchanged():
@@ -74,6 +76,7 @@ def test_wallet_words_in_a_label_or_the_title_ask_for_a_wallet_secret():
 def test_wallet_words_in_an_aria_label_or_a_field_name_ask_for_a_wallet_secret():
     assert asks_for(page('<p>Continue</p><input aria-label="Secret phrase">')) == "wallet_secret"
     assert asks_for(page('<p>Continue</p><textarea name="mnemonic"></textarea>')) == "wallet_secret"
+    assert asks_for(page('<p>Continue</p><input id="mnemonic">')) == "wallet_secret"
 
 
 def test_wallet_words_only_in_style_noscript_or_template_ask_for_neither():
@@ -86,8 +89,11 @@ def test_wallet_words_split_by_a_line_break_ask_for_a_wallet_secret():
     assert asks_for(page("<p>Type your seed\n   phrase</p>")) == "wallet_secret"
 
 
-def test_a_password_input_inside_noscript_counts_as_in_static_view():
-    assert asks_for(page('<noscript><input type="password"></noscript><p>Sign in</p>')) == "password"
+def test_a_password_input_counts_inside_noscript_but_not_template_as_in_static_view():
+    for body, ask in [('<noscript><input type="password"></noscript>', "password"), ('<template><input type="password"></template>', "neither")]:
+        row = raw_page("p0", "phish", "Trezor", body + "<p>Sign in</p>")
+        assert asks_for(row["html"]) == ask
+        assert (static_view(row)["n_password_inputs"] > 0) == (ask == "password")
 
 
 def test_options_are_renamed_before_the_parse():

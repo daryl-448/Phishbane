@@ -1,4 +1,5 @@
 import datetime
+from pathlib import Path
 
 import polars as pl
 import pyarrow as pa
@@ -84,5 +85,15 @@ def test_a_crypto_phish_with_null_html_fails(world):
                    raw / "test-000.parquet")
 
     with pytest.raises(SystemExit, match="1 crypto phish have no saved HTML"):
+        crypto_tags.main(args)
+    assert not out.exists()
+
+
+def test_a_duplicate_feature_row_fails(world):
+    _, out, args = world
+    feats = Path(args[args.index("--features") + 1])
+    pq.write_table(pa.Table.from_pylist([static_view(raw_page(*PAGES[2]))], schema=SCHEMA), feats / "test-001.parquet")
+
+    with pytest.raises(SystemExit, match="want exactly one test feature row per benchmark row"):
         crypto_tags.main(args)
     assert not out.exists()

@@ -233,7 +233,7 @@ CRYPTO_SECTION = """\
 
 ## Crypto slices of the full benchmark (C1)
 
-A page is crypto by the frozen rule in antiphish/crypto.py, which also splits the crypto phish by their saved HTML: wallet_secret when its title, its text outside scripts and styles, or a field's placeholder, name, id, or label names a seed, recovery, or secret phrase, a mnemonic, or a private key, even to warn about one, else password when it has a password input, else neither. A rate at a val threshold has a 95% Wilson interval, and a rate at a test FPR has a 95% percentile interval from 2,000 bootstrap replicates that each redraw benign.txt, set the threshold on the drawn pages, and redraw the slice's phish.
+A page is crypto by the frozen rule in antiphish/crypto.py, which also splits the crypto phish by their saved HTML: wallet_secret when its title, its text outside script, style, noscript, and template elements, or a field's placeholder, name, id, aria-label, or label names a seed, recovery, or secret phrase, a mnemonic, or a private key, even to warn about one, else password when it has a password input, else neither. A rate at a val threshold has a 95% Wilson interval, and a rate at a test FPR has a 95% percentile interval from 2,000 bootstrap replicates that each redraw benign.txt, set the threshold on the drawn pages, and redraw the slice's phish.
 
 | run | slice | phish | TPR@0.01 | TPR@0.001 | TPR@test 0.001 | TPR@test 0.0001 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -374,6 +374,15 @@ def test_crypto_slices_give_known_rates_and_intervals(world, tmp_path):
     assert benign["fpr@0.01"]["ci95"] == pytest.approx([0.207655, 0.9385097], abs=1e-6)
     assert (benign["fpr@0.001"]["flagged"], benign["fpr@0.001"]["rate"]) == (1, pytest.approx(1 / 3))
     assert "| run | crypto/wallet_secret | 2 | 1.0000 [" in (tmp_path / "report.md").read_text()
+
+
+def test_crypto_intervals_redraw_each_slices_phish_at_a_fixed_threshold():
+    mixed, passing = np.array([1.0] * 50 + [-1.0] * 50), np.ones(100)
+    intervals = evaluate.crypto_bootstrap(np.zeros(1000), {"crypto/neither": mixed, "crypto/password": passing})
+
+    lo, hi = intervals["crypto/neither"]
+    assert (lo < 0.45).all() and (hi > 0.55).all()
+    assert (intervals["crypto/password"] == 1.0).all()
 
 
 def test_each_test_fpr_gets_the_interval_of_its_own_threshold(world, tmp_path, monkeypatch):

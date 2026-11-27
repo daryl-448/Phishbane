@@ -7,7 +7,8 @@ score. A page names connecting a wallet when its title or text matches CONNECT. 
 title, text, form fields, the domains of its script files, the inline script text around each wallet method name, and
 the wallet method names outside script text, such as in an onclick attribute or a script's data: URL, so a labeler can
 tell a drainer from a page that only asks for a secret without running the page. docs/PLAN.md (C1) defines the labels.
-The saved HTML is parsed, never executed or followed. A row whose html is null counts as missing. Writes
+The saved HTML is parsed, never executed or followed, and each page's digest is one fenced code block, so no text from
+the page renders as Markdown, such as an image that a viewer would fetch. A row whose html is null counts as missing. Writes
 <out>/digests-seed-<seed>.md, and <out>/labels-seed-<seed>.tsv to fill in unless that file exists. A rerun keeps an
 existing labels file, and exits before writing anything when that file lists other pages than the sample.
 """
@@ -51,8 +52,8 @@ def connect_pages(features: Path, bench: Path) -> list[str]:
         .filter(pl.col("sha256").is_in(phish) & (pl.col("y") == 1))
         .collect()
     )
-    if (found := rows["sha256"].n_unique()) != len(set(phish)):
-        sys.exit(f"{features}: found phish feature rows for {found} of the {len(set(phish))} benchmark phish")
+    if rows.height != len(set(phish)) or rows["sha256"].n_unique() != rows.height:
+        sys.exit(f"{features}: want one phish feature row per benchmark phish, found {rows.height} for {len(set(phish))}")
     return sorted(s for s, title, text in rows.select("sha256", "title", "text").iter_rows()
                   if CONNECT.search(f"{title or ''} {text or ''}"))
 
@@ -67,6 +68,13 @@ def saved_html(raw: Path, shas: set[str]) -> dict[str, str]:
                 if sha in shas and html is not None:
                     out[sha] = html
     return out
+
+
+def literal(lines: list[str]) -> list[str]:
+    """lines as one fenced code block whose fence is longer than any run of backticks in them."""
+    longest = max((len(run) for line in lines for run in re.findall(r"`+", line)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return [fence, *lines, fence]
 
 
 def digest(row: dict, html: str) -> str:
@@ -85,9 +93,7 @@ def digest(row: dict, html: str) -> str:
     tree.strip_tags(["script"])
     elsewhere = sorted({m.group(0) for m in WALLET_CALLS.finditer(f"{script_attrs} {tree.html or ''}")}, key=str.lower)
     lines = [
-        f"## {row['sha256']}",
-        "",
-        f"- url: `{row['url']}`",
+        f"- url: {row['url']}",
         f"- target: {row['target']}, date: {row['date']}, HTML {len(html):,} chars",
         f"- title: {row['title']!r}",
         f"- forms {row['n_forms']}, inputs {row['n_inputs']}, password inputs {row['n_password_inputs']}",
@@ -96,19 +102,15 @@ def digest(row: dict, html: str) -> str:
         f"- wallet names outside script text: {', '.join(elsewhere) or 'none'}",
         "",
         "Text:",
-        "",
-        "> " + (row["text"] or "")[:TEXT_CHARS],
+        (row["text"] or "")[:TEXT_CHARS],
         "",
         "Fields:",
-        "",
-        *([f"- `{f}`" for f in fields[:40]] or ["- none"]),
+        *(fields[:40] or ["none"]),
         "",
         "Inline script around wallet names:",
-        "",
-        *([f"- `{h}`" for h in hits] or ["- none"]),
-        "",
+        *(hits or ["none"]),
     ]
-    return "\n".join(lines)
+    return "\n".join([f"## {row['sha256']}", "", *literal(lines), ""])
 
 
 def main(argv: list[str] | None = None) -> None:
