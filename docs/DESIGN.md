@@ -138,7 +138,7 @@ Crawler events are `goto`, `response`, `nav`, `settled`, `mouse`, `click`, `type
 
 ## Crypto scams (planned, not built)
 
-This section extends the design to crypto scams. Nothing in it is built. [PLAN.md](PLAN.md) orders the work as units C1 to C6, and [related-work-crypto.md](related-work-crypto.md) lists the research and datasets behind it. Online gambling is postponed.
+This section extends the design to crypto scams. Only C1's crypto rule and benchmark slices are built. [PLAN.md](PLAN.md) orders the work as units C1 to C6, and [related-work-crypto.md](related-work-crypto.md) lists the research and datasets behind it. Online gambling is postponed.
 
 ### Second research question
 
