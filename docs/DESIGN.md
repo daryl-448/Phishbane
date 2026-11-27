@@ -136,9 +136,9 @@ An event is `{t, src, doc, type, ...}`. `t` is epoch ms. `src` is `page` or `cra
 
 Crawler events are `goto`, `response`, `nav`, `settled`, `mouse`, `click`, `type`, `snapshot`, and `end`.
 
-## Crypto scams (planned, not built)
+## Crypto scams (partly built)
 
-This section extends the design to crypto scams. Only C1's crypto rule and benchmark slices are built. [PLAN.md](PLAN.md) orders the work as units C1 to C6, and [related-work-crypto.md](related-work-crypto.md) lists the research and datasets behind it. Online gambling is postponed.
+This section extends the design to crypto scams. C1's crypto rule and benchmark slices are built, and C2 built the label columns below and the import of two public crypto scam datasets. [PLAN.md](PLAN.md) orders the work as units C1 to C6, and [related-work-crypto.md](related-work-crypto.md) lists the research and datasets behind it. Online gambling is postponed.
 
 ### Second research question
 
@@ -210,4 +210,4 @@ Nothing new leaves the device. The extension makes no RPC call, no on-chain look
 
 ### Splits
 
-Crimson found that 88% of fake investment sites share a design, an IP address, an indicator, or a script set with another site. So a random split puts one kit in both train and test. Crypto units split by time where pages carry dates, as PhreshPhish does, and keep near-duplicate pages in one fold. A dataset without dates, such as ScamFerret, keeps its own split once the hosts and near-duplicates shared across it are removed. C2 sets the near-duplicate rule from a hand check, as a similarity threshold on the DOM path n-gram bags.
+Crimson found that 88% of fake investment sites share a design, an IP address, an indicator, or a script set with another site. So a random split puts one kit in both train and test. Crypto units split by time where pages carry dates, as PhreshPhish does, and keep near-duplicate pages in one fold. A dataset without dates, such as ScamFerret, keeps its own split once the hosts and near-duplicates shared across it are removed. C2 set the near-duplicate rule from a hand check of 50 pairs. Two pages are near-duplicates when the cosine of their DOM path n-gram vectors is at least 0.90.
