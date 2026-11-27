@@ -9,5 +9,6 @@ runs/*/*
 !runs/*/report.json
 !runs/*/select.json
 !runs/*/errors.md
+!runs/*/labels-*.tsv
 prototypes/
 capture/VERSION
