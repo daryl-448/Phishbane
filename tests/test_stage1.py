@@ -1,4 +1,5 @@
 import math
+import pickle
 
 import numpy as np
 import polars as pl
@@ -8,6 +9,7 @@ from sklearn.metrics import roc_auc_score
 
 from antiphish.stage1 import DOM_PATH_FEATURES, SELECT_MAX_FPR, dom_paths, fit, stack
 from antiphish.views import NUMERIC
+from train_stage1 import save
 
 
 def bags(keys, counts):
@@ -79,3 +81,13 @@ def test_stacked_trees_use_numeric_values_beside_the_base_margin():
 
     assert roc_auc_score(y, base.decision_function(val)) == 0.5
     assert roc_auc_score(y, model.decision_function(val)) > 0.99
+
+
+def test_a_saved_stacked_model_loads_and_scores_rows_as_the_fitted_one(tmp_path):
+    train, val = pages(400, 0, "length"), pages(200, 1, "length")
+    model, _ = stack(fit("url", train, val)[0], train, val)
+    save(model, tmp_path / "models" / "url_trees.pkl")
+    loaded = pickle.loads((tmp_path / "models" / "url_trees.pkl").read_bytes())
+
+    assert [p.name for p in (tmp_path / "models").iterdir()] == ["url_trees.pkl"]
+    np.testing.assert_array_equal(loaded.decision_function(val), model.decision_function(val))
