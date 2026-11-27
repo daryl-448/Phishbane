@@ -255,7 +255,7 @@ def listed_urls(text: str) -> dict[str, str]:
 
 def scamferret_url(urls: dict[str, str], stem: str) -> str:
     """The listed URL whose host is the file stem, or the stem's www variant; the stem host when the list has
-    neither, as for 9 files of ScamFerret's commit."""
+    neither, as for 11 files of ScamFerret's commit."""
     host = stem.lower()
     other = host[4:] if host.startswith("www.") else "www." + host
     return urls.get(host) or urls.get(other) or host

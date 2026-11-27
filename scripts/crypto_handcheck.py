@@ -201,8 +201,9 @@ def pages_command(seed: int) -> None:
         lines += [f"## {r['page_id']}", "", *literal(block), ""]
     (OUT / "handcheck.md").write_text("\n".join(lines))
     if not keep:
-        tsv.write_text("page_id\tdataset\tcategory\tlabel\tdrop\tverdict\tnote\n"
-                       + "".join(f"{r['page_id']}\t{r['dataset']}\t{r['category']}\t{r['label']}\t{r['drop'] or ''}\t\t\n" for r in rows))
+        tsv.write_text("page_id\tdataset\tcategory\tlabel\tarchive\tdrop\tverdict\tasks\tnote\n"
+                       + "".join(f"{r['page_id']}\t{r['dataset']}\t{r['category']}\t{r['label']}\t{r['archive']}\t{r['drop'] or ''}\t\t\t\n"
+                                 for r in rows))
     have = sum(image(r).exists() for r in rows)
     print(f"{len(rows)} pages, {have} with an image; {aborted} requests aborted while rendering; wrote {OUT / 'handcheck.md'} and {tsv}")
 
