@@ -9,6 +9,11 @@ labeler can tell a drainer from a page that only asks for a secret without runni
 parsed, never executed or followed. Writes <out>/digests-seed-<seed>.md and <out>/labels-seed-<seed>.tsv to fill in.
 """
 
+import os
+
+# Each raw shard holds one row group whose html dictionary page decodes to ~300 MB (see scripts/extract.py).
+os.environ.setdefault("ARROW_DEFAULT_MEMORY_POOL", "system")
+
 import argparse
 import random
 import re
@@ -41,12 +46,14 @@ def connect_pages(features: Path, bench: Path) -> list[str]:
 
 
 def saved_html(raw: Path, shas: set[str]) -> dict[str, str]:
+    """The saved HTML of each sha256 in shas, streaming the raw test shards one at a time."""
     out = {}
     for shard in sorted(raw.glob("test-*.parquet")):
-        ids = set(pq.read_table(shard, columns=["sha256"])["sha256"].to_pylist()) & shas
-        if ids:
-            table = pq.read_table(shard, columns=["sha256", "html"], filters=[("sha256", "in", sorted(ids))])
-            out |= dict(zip(table["sha256"].to_pylist(), table["html"].to_pylist()))
+        reader = pq.ParquetFile(shard, buffer_size=1 << 20, pre_buffer=False)
+        for batch in reader.iter_batches(batch_size=32, columns=["sha256", "html"], use_threads=False):
+            for sha, html in zip(batch.column("sha256").to_pylist(), batch.column("html").to_pylist()):
+                if sha in shas:
+                    out[sha] = html
     return out
 
 
@@ -58,13 +65,8 @@ def digest(row: dict, html: str) -> str:
         label = " ".join(node.text().split())[:60] if node.tag in ("button", "textarea") else ""
         fields.append(f"<{node.tag} {attrs}>{label}")
     inline = [s.text() for s in tree.css("script") if not s.attributes.get("src")]
-    hits = []
-    for code in inline:
-        for m in WALLET_CALLS.finditer(code):
-            lo, hi = max(0, m.start() - CONTEXT), m.end() + CONTEXT
-            hits.append(" ".join(code[lo:hi].split()))
-            if len(hits) >= MAX_HITS:
-                break
+    matches = [(code, m) for code in inline for m in WALLET_CALLS.finditer(code)][:MAX_HITS]
+    hits = [" ".join(code[max(0, m.start() - CONTEXT):m.end() + CONTEXT].split()) for code, m in matches]
     names = sorted({m.group(0) for code in inline for m in WALLET_CALLS.finditer(code)}, key=str.lower)
     lines = [
         f"## {row['sha256']}",
