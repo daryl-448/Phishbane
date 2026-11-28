@@ -114,6 +114,16 @@ def test_every_target_has_its_own_pull_folder_a_data_folder_the_unit_can_write_a
     assert not [(a, b) for a in pulls for b in pulls if a is not b and a.is_relative_to(b)]
 
 
+def test_no_target_value_holds_a_variable_or_an_empty_quoted_argument():
+    for target in DEPLOY.glob("*.env"):
+        values = dict(re.findall(r"^(\w+)=(.*)$", target.read_text(), re.MULTILINE))
+        assert "LIVECAPTURE_ARGS" in values, target.name
+        # The unit's EnvironmentFile does not expand variables, where bash, which reads the file in ctl.sh, does.
+        assert [name for name, value in values.items() if "$" in value] == [], target.name
+        # An argument such as --benign "" splits differently in the unit than in bash and in the tests here.
+        assert not re.search(r"""(^|[\s=])(""|'')(\s|$)""", target_env(target)["LIVECAPTURE_ARGS"]), target.name
+
+
 def test_targets_on_u4s_host_stay_frozen_until_u5s_test_window_ends_and_no_host_runs_two_on_one_data_folder():
     targets = {t.stem: target_env(t) for t in DEPLOY.glob("*.env")}
     for name, env in targets.items():
