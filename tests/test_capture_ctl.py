@@ -1,5 +1,5 @@
 """capture/deploy: each target file, and ctl.sh run in a copy of the deploy folder with shims for ssh, rsync, and the
-clock. No host is contacted."""
+clock. The copy's target files name TEST-NET hosts. No host is contacted."""
 
 import gzip
 import json
@@ -19,7 +19,6 @@ from livecapture import __main__ as cli
 
 DEPLOY = Path(__file__).parent.parent / "capture" / "deploy"
 U4 = "root@u4.invalid"
-PILOT = "root@c5.invalid"
 PY = (
     "cd /opt/anti-phish/capture && runuser -u capture -- env PLAYWRIGHT_BROWSERS_PATH=/opt/anti-phish/ms-playwright"
     " /opt/anti-phish/venv/bin/python -m livecapture"
@@ -66,8 +65,15 @@ def ctl(tmp_path):
     repo = tmp_path / "repo"
     deploy = repo / "capture" / "deploy"
     deploy.mkdir(parents=True)
-    for path in [DEPLOY / "ctl.sh", *DEPLOY.glob("*.env")]:
-        shutil.copy(path, deploy)
+    shutil.copy(DEPLOY / "ctl.sh", deploy)
+    # A real ssh, if one ever ran, would find ~/.ssh through the passwd entry whatever HOME says. Each copied target
+    # names its own TEST-NET-1 host instead of its droplet, so it would reach none.
+    hosts = {}
+    for n, path in enumerate(sorted(DEPLOY.glob("*.env")), 1):
+        hosts[path.stem] = f"root@192.0.2.{n}"
+        text, count = re.subn(r"^CTL_HOST=.*$", f"CTL_HOST={hosts[path.stem]}", path.read_text(), flags=re.MULTILINE)
+        assert count == 1, path.name
+        (deploy / path.name).write_text(text)
     git = ["git", "-C", str(repo), "-c", "user.name=test", "-c", "user.email=test@example.com"]
     for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "targets"]):
         subprocess.run(git + args, check=True, capture_output=True)
@@ -82,7 +88,6 @@ def ctl(tmp_path):
     log = tmp_path / "calls.jsonl"
 
     def run(*args, now="2026-11-29T00:00:00Z", env=None):
-        # A home without ssh keys and no agent, in case a real ssh ever runs.
         env = {k: v for k, v in os.environ.items() if k not in ("CHAIN_PATROL_API", "SSH_AUTH_SOCK")} | {
             "PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(tmp_path), "SHIM_LOG": str(log),
             "SHIM_NOW": str(int(datetime.fromisoformat(now).timestamp())),
@@ -95,7 +100,7 @@ def ctl(tmp_path):
         log.unlink(missing_ok=True)
         return out, calls
 
-    return SimpleNamespace(root=root, run=run, version=root / "capture" / "VERSION")
+    return SimpleNamespace(root=root, run=run, version=root / "capture" / "VERSION", host=hosts)
 
 
 def test_every_target_has_its_own_pull_folder_a_data_folder_the_unit_can_write_and_arguments_run_accepts():
@@ -152,6 +157,7 @@ def test_setup_makes_apt_wait_for_the_dpkg_lock_before_its_first_apt_call():
 
 
 def test_u4_deploy_refuses_before_its_time_and_runs_after_it(ctl):
+    u4 = ctl.host["u4"]
     out, calls = ctl.run("u4", "deploy", now="2026-12-05T08:41:28Z")
     assert out.returncode == 1 and "2026-12-05T08:41:29Z" in out.stderr
     assert calls == [] and not ctl.version.exists()
@@ -160,13 +166,14 @@ def test_u4_deploy_refuses_before_its_time_and_runs_after_it(ctl):
     assert out.returncode == 0, out.stderr
     assert ctl.version.exists()
     ssh = [c["argv"] for c in calls if c["cmd"] == "ssh"]
-    assert ssh[-1] == [U4, "bash", "/opt/anti-phish/capture/deploy/setup.sh", "u4"]
-    assert [U4, "test", "-f", "/srv/capture/feeds/tranco/GQ9JK.csv"] in ssh
+    assert ssh[-1] == [u4, "bash", "/opt/anti-phish/capture/deploy/setup.sh", "u4"]
+    assert [u4, "test", "-f", "/srv/capture/feeds/tranco/GQ9JK.csv"] in ssh
     # A key that an earlier target left on the host is gone before setup.sh restarts the crawler.
-    assert [argv for argv in ssh if "secrets" in " ".join(argv)] == [ssh[-2]] == [[U4, "rm", "-f", "/etc/livecapture/secrets.env"]]
+    assert [argv for argv in ssh if "secrets" in " ".join(argv)] == [ssh[-2]] == [[u4, "rm", "-f", "/etc/livecapture/secrets.env"]]
 
 
 def test_u4_once_refuses_before_its_time_and_runs_after_it(ctl):
+    u4 = ctl.host["u4"]
     out, calls = ctl.run("u4", "once", "https://a.test/", "phish", now="2026-12-05T08:41:28Z")
     assert out.returncode == 1 and "2026-12-05T08:41:29Z" in out.stderr and calls == []
 
@@ -174,14 +181,15 @@ def test_u4_once_refuses_before_its_time_and_runs_after_it(ctl):
     assert out.returncode == 0, out.stderr
     smoke = "/var/lib/livecapture/smoke"
     assert [(c["cmd"], c["argv"]) for c in calls] == [
-        ("ssh", [U4, f"install -d -o capture -g capture {smoke} && {PY} once https://a.test/ --data {smoke} --label phish"])
+        ("ssh", [u4, f"install -d -o capture -g capture {smoke} && {PY} once https://a.test/ --data {smoke} --label phish"])
     ]
 
 
 def test_a_target_variable_from_the_operators_shell_does_not_reach_a_target_that_leaves_it_unset(ctl):
+    pilot = ctl.host["c5-pilot"]
     out, calls = ctl.run("c5-pilot", "once", "https://a.test/", env={"CTL_FROZEN_UNTIL": "2099-01-01T00:00:00Z"})
     assert out.returncode == 0, out.stderr
-    assert [(c["cmd"], c["argv"][0]) for c in calls] == [("ssh", PILOT)]
+    assert [(c["cmd"], c["argv"][0]) for c in calls] == [("ssh", pilot)]
 
 
 @pytest.mark.parametrize("args", [
@@ -196,44 +204,48 @@ def test_an_unknown_target_command_or_argument_prints_the_usage(ctl, args):
 
 
 def test_logs_asks_the_journal_for_n_lines(ctl):
+    pilot = ctl.host["c5-pilot"]
     out, calls = ctl.run("c5-pilot", "logs", "20")
     assert out.returncode == 0, out.stderr
-    assert [(c["cmd"], c["argv"]) for c in calls] == [("ssh", [PILOT, "journalctl", "-u", "livecapture", "-n", "20", "--no-pager"])]
+    assert [(c["cmd"], c["argv"]) for c in calls] == [("ssh", [pilot, "journalctl", "-u", "livecapture", "-n", "20", "--no-pager"])]
 
 
 def test_u4_pull_and_status_issue_the_commands_they_issued_before_targets(ctl):
+    u4 = ctl.host["u4"]
     out, calls = ctl.run("u4", "pull")
     dest = ctl.root / "data" / "captures"
     assert out.returncode == 0, out.stderr
-    assert [(c["cmd"], c["argv"]) for c in calls] == pull_commands(U4, "/srv/capture", dest) and dest.is_dir()
+    assert [(c["cmd"], c["argv"]) for c in calls] == pull_commands(u4, "/srv/capture", dest) and dest.is_dir()
     out, calls = ctl.run("u4", "status")
-    assert [(c["cmd"], c["argv"]) for c in calls] == [("ssh", [U4, f"{PY} status --data /srv/capture"])]
+    assert [(c["cmd"], c["argv"]) for c in calls] == [("ssh", [u4, f"{PY} status --data /srv/capture"])]
 
 
 def test_the_pilot_pulls_from_its_host_into_its_own_folder(ctl):
+    pilot = ctl.host["c5-pilot"]
     out, calls = ctl.run("c5-pilot", "pull")
     dest = ctl.root / "data" / "captures-c5" / "pilot"
     assert out.returncode == 0, out.stderr
-    assert [(c["cmd"], c["argv"]) for c in calls] == pull_commands(PILOT, "/srv/capture/pilot", dest)
+    assert [(c["cmd"], c["argv"]) for c in calls] == pull_commands(pilot, "/srv/capture/pilot", dest)
     assert dest.is_dir() and not (ctl.root / "data" / "captures").exists()
     out, calls = ctl.run("c5-pilot", "status")
-    assert [(c["cmd"], c["argv"]) for c in calls] == [("ssh", [PILOT, f"{PY} status --data /srv/capture/pilot"])]
+    assert [(c["cmd"], c["argv"]) for c in calls] == [("ssh", [pilot, f"{PY} status --data /srv/capture/pilot"])]
 
 
 def test_the_pilot_deploy_sends_the_key_on_stdin_only(ctl):
+    pilot = ctl.host["c5-pilot"]
     (ctl.root / ".env").write_text(f'OTHER=1\nCHAIN_PATROL_API= "{KEY}"\t\r\n')
     out, calls = ctl.run("c5-pilot", "deploy")
     assert out.returncode == 0, out.stderr
     secret = [i for i, c in enumerate(calls) if KEY in c["stdin"]]
     assert len(secret) == 1
     call = calls[secret[0]]
-    assert (call["cmd"], call["argv"][0], call["stdin"]) == ("ssh", PILOT, f"CHAIN_PATROL_API={KEY}\n")
+    assert (call["cmd"], call["argv"][0], call["stdin"]) == ("ssh", pilot, f"CHAIN_PATROL_API={KEY}\n")
     assert all(part in call["argv"][-1] for part in ("umask 077", "/etc/livecapture/secrets.env", "chmod 600"))
     assert not [c["argv"] for c in calls if c["cmd"] == "ssh" and re.search(r"\brm\b", " ".join(c["argv"]))]
     assert not any(KEY in json.dumps([c["argv"], c["env"]]) for c in calls) and KEY not in out.stdout + out.stderr
     ssh = [c["argv"] for c in calls if c["cmd"] == "ssh"]
-    assert ssh[-1] == [PILOT, "bash", "/opt/anti-phish/capture/deploy/setup.sh", "c5-pilot"] and secret[0] < len(calls) - 1
-    assert [c["argv"][-1] for c in calls if c["cmd"] == "rsync"] == [f"{PILOT}:/opt/anti-phish/capture/"]
+    assert ssh[-1] == [pilot, "bash", "/opt/anti-phish/capture/deploy/setup.sh", "c5-pilot"] and secret[0] < len(calls) - 1
+    assert [c["argv"][-1] for c in calls if c["cmd"] == "rsync"] == [f"{pilot}:/opt/anti-phish/capture/"]
 
 
 @pytest.mark.parametrize("line", [
@@ -248,6 +260,7 @@ def test_the_pilot_deploy_reads_an_exported_key_and_drops_an_inline_comment(ctl,
 
 
 def test_a_deploy_uploads_the_tranco_list_only_to_a_target_that_reads_it(ctl):
+    u4 = ctl.host["u4"]
     (ctl.root / ".env").write_text(f"CHAIN_PATROL_API={KEY}\n")
     no_files = {"SHIM_NO_FILES": "1"}
     uploads = lambda calls: [c for c in calls if "GQ9JK" in " ".join(c["argv"])]
@@ -265,8 +278,8 @@ def test_a_deploy_uploads_the_tranco_list_only_to_a_target_that_reads_it(ctl):
     out, calls = ctl.run("u4", "deploy", now="2026-12-05T08:41:29Z", env=no_files)
     assert out.returncode == 0, out.stderr
     assert [(c["argv"], c["stdin"]) for c in uploads(calls)] == [
-        ([U4, "test", "-f", "/srv/capture/feeds/tranco/GQ9JK.csv"], ""),
-        ([U4, "cat >/opt/anti-phish/capture/deploy/tranco-GQ9JK.csv"], "1,a.test\n2,b.test\n"),
+        ([u4, "test", "-f", "/srv/capture/feeds/tranco/GQ9JK.csv"], ""),
+        ([u4, "cat >/opt/anti-phish/capture/deploy/tranco-GQ9JK.csv"], "1,a.test\n2,b.test\n"),
     ]
     out, calls = ctl.run("u4", "deploy", now="2026-12-05T08:41:29Z")
     assert out.returncode == 0 and [c["argv"][1:] for c in uploads(calls)] == [["test", "-f", "/srv/capture/feeds/tranco/GQ9JK.csv"]]
