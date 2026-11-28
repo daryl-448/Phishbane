@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 import pytest
 from livecapture import crawl, wallet
-from livecapture.crawl import capture, pick_fields, unmatched_stub_calls, write_capture
+from livecapture.crawl import TYPED_MARK, capture, pick_fields, unmatched_stub_calls, write_capture
 from livecapture.taskdb import new_task
 from playwright.sync_api import BrowserContext
 
@@ -80,7 +80,7 @@ def test_capture_types_into_the_identifier_and_never_records_the_value(browser, 
     assert rec["response"]["status"] == 200 and rec["navigations"][-1]["url"] == url
 
 
-def test_pick_fields_puts_identifiers_then_top_document_first():
+def test_pick_fields_puts_wallet_secrets_then_identifiers_then_top_document_first():
     starts = [
         {"src": "page", "type": "doc_start", "doc": "top", "top": True},
         {"src": "page", "type": "doc_start", "doc": "frame", "top": False},
@@ -93,11 +93,13 @@ def test_pick_fields_puts_identifiers_then_top_document_first():
         field("frame", "f1", "identifier"),
         field("top", "i1", "identifier", visible=False),
         field("top", "i2", "identifier"),
+        field("frame", "s1", "wallet_secret"),
         field("top", "i1", "identifier"),
         field("gone", "g1", "identifier"),
+        field("top", "s2", "wallet_secret"),
     ]
     picked = [(e["doc"], e["path"]) for e in pick_fields(events, {"top": [], "frame": []})]
-    assert picked == [("top", "i1"), ("top", "i2"), ("frame", "f1"), ("top", "p1")]
+    assert picked == [("top", "s2"), ("frame", "s1"), ("top", "i1"), ("top", "i2"), ("frame", "f1"), ("top", "p1")]
 
 
 def test_hung_renderer_ends_as_timeout(capture_server):
@@ -211,6 +213,44 @@ def test_page_that_only_reads_window_ethereum_gives_a_probe_and_nothing_more(bro
     rec = run(browser, capture_server, "hook_probe.html").record
     assert [e["surface"] for e in events_of(rec, "page", "wallet_probe")] == ["ethereum"]
     assert events_of(rec, "page", "wallet_request") == events_of(rec, "stub", "stub_call") == []
+
+
+def test_recovery_phrase_is_typed_and_never_recorded(browser, capture_server):
+    start = len(capture_server.log)
+    cap = run(browser, capture_server, "crawl_phrase.html")
+    sent = [parse_qs(urlsplit(p).query)["v"][0] for _, p in capture_server.log[start:] if urlsplit(p).path == "/log"]
+    rec = cap.record
+    phrase = sent[-1]
+    words = phrase.split(" ")
+    assert len(words) == len(set(words)) == 12 and set(words) <= set(wallet.WORDS)
+    fields = [(e["kind"], e.get("secret"), e["input_type"]) for e in events_of(rec, "page", "credential_field")]
+    assert fields == [("wallet_secret", "phrase", "textarea")]
+    assert [(e["kind"], e["length"], "error" in e) for e in events_of(rec, "crawler", "type")] == [("wallet_secret", len(phrase), False)]
+    text = json.dumps(rec, ensure_ascii=False).lower()
+    assert [w for w in words if w in text] == []
+    assert TYPED_MARK not in cap.snapshot_html("loaded")[1]
+    # The marker stands where the page echoed or sent the phrase, and nowhere else: no event or field name changed.
+    assert TYPED_MARK in cap.snapshot_html("typed")[1]
+    sends = [r for r in rec["requests"] if urlsplit(r["url"]).path == "/log"]
+    assert sends[-1]["url"] == f"{capture_server.url}/log?v=" + "%20".join([TYPED_MARK] * 12)
+    others = [r for r in rec["requests"] if r not in sends]
+    pages = [rec["html"][s["html_sha256"]] for s in rec["snapshots"] if s["trigger"] != "typed"]
+    rest = {k: v for k, v in rec.items() if k not in ("requests", "html")}
+    assert TYPED_MARK not in json.dumps([rest, others, pages])
+
+
+def test_private_key_field_gets_64_hex_digits_that_are_never_recorded(browser, capture_server):
+    start = len(capture_server.log)
+    cap = run(browser, capture_server, "crawl_key.html")
+    sent = [parse_qs(urlsplit(p).query)["k"][0] for _, p in capture_server.log[start:] if urlsplit(p).path == "/log"]
+    rec = cap.record
+    key = sent[-1].lower()  # the page sends it in capitals
+    assert re.fullmatch(r"[0-9a-f]{64}", key)
+    fields = [(e["kind"], e.get("secret"), e["input_type"]) for e in events_of(rec, "page", "credential_field")]
+    assert fields == [("wallet_secret", "key", "password")]
+    assert [(e["kind"], e["length"]) for e in events_of(rec, "crawler", "type")] == [("wallet_secret", 64)]
+    assert key not in json.dumps(rec).lower()
+    assert TYPED_MARK in cap.snapshot_html("typed")[1]
 
 
 def test_phish_and_benign_tasks_get_the_same_init_script(browser, capture_server, monkeypatch):
