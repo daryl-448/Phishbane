@@ -87,13 +87,13 @@ def ctl(tmp_path):
         (bin_dir / name).chmod(0o755)
     log = tmp_path / "calls.jsonl"
 
-    def run(*args, now="2026-11-29T00:00:00Z", env=None):
+    def run(*args, now="2026-11-29T00:00:00Z", env=None, xtrace=False):
         env = {k: v for k, v in os.environ.items() if k not in ("CHAIN_PATROL_API", "SSH_AUTH_SOCK")} | {
             "PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(tmp_path), "SHIM_LOG": str(log),
             "SHIM_NOW": str(int(datetime.fromisoformat(now).timestamp())),
         } | (env or {})
         out = subprocess.run(
-            ["bash", str(deploy / "ctl.sh"), *args], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            ["bash", *(["-x"] if xtrace else []), str(deploy / "ctl.sh"), *args], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
             timeout=60,
         )
         calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
@@ -246,6 +246,15 @@ def test_the_pilot_deploy_sends_the_key_on_stdin_only(ctl):
     ssh = [c["argv"] for c in calls if c["cmd"] == "ssh"]
     assert ssh[-1] == [pilot, "bash", "/opt/anti-phish/capture/deploy/setup.sh", "c5-pilot"] and secret[0] < len(calls) - 1
     assert [c["argv"][-1] for c in calls if c["cmd"] == "rsync"] == [f"{pilot}:/opt/anti-phish/capture/"]
+
+
+def test_the_pilot_deploy_keeps_the_key_out_of_a_bash_x_trace(ctl):
+    (ctl.root / ".env").write_text(f"CHAIN_PATROL_API={KEY}\n")
+    out, calls = ctl.run("c5-pilot", "deploy", xtrace=True)
+    assert out.returncode == 0, out.stderr
+    assert f"+ HOST={ctl.host['c5-pilot']}" in out.stderr  # the trace ran up to the deploy
+    assert KEY not in out.stdout + out.stderr
+    assert [c["stdin"] for c in calls if KEY in c["stdin"]] == [f"CHAIN_PATROL_API={KEY}\n"]
 
 
 @pytest.mark.parametrize("line", [

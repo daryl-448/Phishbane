@@ -41,6 +41,8 @@ case ${1:-} in
 deploy)
 	key=
 	if [[ $LIVECAPTURE_ARGS == *chainpatrol* ]]; then
+		# A trace, as under bash -x, would print the key, so it stays off from here on.
+		{ set +x; } 2>/dev/null
 		# Read from the line, not by sourcing .env, so nothing else in the file runs or is set. The value ends at the
 		# first whitespace or `#`, so a quoted value with a space in it is not read whole.
 		key=$(sed -En 's/^(export[[:space:]]+)?CHAIN_PATROL_API=[[:space:]]*([^[:space:]#]*).*/\2/p' "$ROOT/.env" 2>/dev/null |
