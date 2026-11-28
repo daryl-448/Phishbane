@@ -5,8 +5,8 @@
 #   capture/deploy/ctl.sh <target> logs [N]      print the last N journal lines (default 100)
 #   capture/deploy/ctl.sh <target> once URL [phish|benign]   capture one URL into a separate smoke-test folder
 #   capture/deploy/ctl.sh <target> pull          copy captures, feed snapshots, and a task-table copy into CTL_PULL
-# A target file sets CTL_HOST, CTL_PULL (relative to the repo), optionally CTL_DEPLOY_AFTER (no deploy before this UTC
-# time), and LIVECAPTURE_DATA and LIVECAPTURE_ARGS, which the systemd unit reads on the droplet.
+# A target file sets CTL_HOST, CTL_PULL (relative to the repo), optionally CTL_FROZEN_UNTIL (no deploy or once before
+# this UTC time), and LIVECAPTURE_DATA and LIVECAPTURE_ARGS, which the systemd unit reads on the droplet.
 set -euo pipefail
 
 usage() {
@@ -26,15 +26,17 @@ ROOT=$(git -C "$DEPLOY" rev-parse --show-toplevel)
 PY="cd /opt/anti-phish/capture && runuser -u capture -- env PLAYWRIGHT_BROWSERS_PATH=/opt/anti-phish/ms-playwright /opt/anti-phish/venv/bin/python -m livecapture"
 TRANCO="$ROOT/data/brands/raw/tranco-5eb0b33de1e2.gz" # list GQ9JK, as scripts/build_brands.py fetched it
 
+# once starts a second Chromium next to the crawler, which a 1 GB droplet may not hold.
+if [[ ${1:-} == deploy || ${1:-} == once ]] && [ -n "${CTL_FROZEN_UNTIL:-}" ]; then
+	frozen_until=$(date -u -d "$CTL_FROZEN_UNTIL" +%s) # a time that date cannot read stops the command here
+	if [ "$(date -u +%s)" -lt "$frozen_until" ]; then
+		echo "ctl.sh: $target runs no $1 before $CTL_FROZEN_UNTIL" >&2
+		exit 1
+	fi
+fi
+
 case ${1:-} in
 deploy)
-	if [ -n "${CTL_DEPLOY_AFTER:-}" ]; then
-		after=$(date -u -d "$CTL_DEPLOY_AFTER" +%s) # a time that date cannot read stops the deploy here
-		if [ "$(date -u +%s)" -lt "$after" ]; then
-			echo "ctl.sh: $target must not be deployed before $CTL_DEPLOY_AFTER" >&2
-			exit 1
-		fi
-	fi
 	key=
 	if [[ $LIVECAPTURE_ARGS == *chainpatrol* ]]; then
 		# Read from the line, not by sourcing .env, so nothing else in the file runs or is set.

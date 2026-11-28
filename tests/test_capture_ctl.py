@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,6 +23,8 @@ PY = (
     " /opt/anti-phish/venv/bin/python -m livecapture"
 )
 KEY = "fake-key-0123"
+U5_TEST_END = datetime.fromisoformat("2026-12-05T08:41:29Z")
+TARGET_VARS = ("CTL_HOST", "CTL_PULL", "CTL_FROZEN_UNTIL", "LIVECAPTURE_DATA", "LIVECAPTURE_ARGS")
 SHIM = """#!{python}
 import json, os, sys
 with open(os.environ["SHIM_LOG"], "a") as f:
@@ -34,6 +37,13 @@ if not any(a == "-d" or a.startswith("--date") for a in args):
     args = ["-d", "@" + os.environ["SHIM_NOW"], *args]
 os.execv({real!r}, ["date", *args])
 """
+
+
+def target_env(path: Path) -> dict[str, str]:
+    """The variables that a target file sets, read in a shell that starts with an empty environment."""
+    show = f'source "$1"; for v in {" ".join(TARGET_VARS)}; do if [ -n "${{!v+x}}" ]; then printf "%s=%s\\0" "$v" "${{!v}}"; fi; done'
+    out = subprocess.run([shutil.which("bash"), "-c", show, "_", str(path)], env={}, capture_output=True, text=True, check=True)
+    return dict(item.split("=", 1) for item in out.stdout.split("\0") if item)
 
 
 def pull_commands(host: str, data: str, dest: Path) -> list[tuple[str, list[str]]]:
@@ -99,6 +109,15 @@ def test_every_target_has_its_own_pull_folder_a_data_folder_the_unit_can_write_a
     assert not [(a, b) for a in pulls for b in pulls if a is not b and a.is_relative_to(b)]
 
 
+def test_targets_on_u4s_host_stay_frozen_until_u5s_test_window_ends_and_no_host_runs_two_on_one_data_folder():
+    targets = {t.stem: target_env(t) for t in DEPLOY.glob("*.env")}
+    for name, env in targets.items():
+        if env["CTL_HOST"] == U4:
+            assert "CTL_FROZEN_UNTIL" in env and datetime.fromisoformat(env["CTL_FROZEN_UNTIL"]) >= U5_TEST_END, name
+    shared = Counter((env["CTL_HOST"], env["LIVECAPTURE_DATA"]) for env in targets.values())
+    assert [pair for pair, n in shared.items() if n > 1] == []
+
+
 def test_u4_deploy_refuses_before_its_time_and_runs_after_it(ctl):
     out, calls = ctl.run("u4", "deploy", now="2026-12-05T08:41:28Z")
     assert out.returncode == 1 and "2026-12-05T08:41:29Z" in out.stderr
@@ -111,6 +130,18 @@ def test_u4_deploy_refuses_before_its_time_and_runs_after_it(ctl):
     assert ssh[-1] == [U4, "bash", "/opt/anti-phish/capture/deploy/setup.sh", "u4"]
     assert [U4, "test", "-f", "/srv/capture/feeds/tranco/GQ9JK.csv"] in ssh
     assert not any("secrets" in " ".join(argv) for argv in ssh)
+
+
+def test_u4_once_refuses_before_its_time_and_runs_after_it(ctl):
+    out, calls = ctl.run("u4", "once", "https://a.test/", "phish", now="2026-12-05T08:41:28Z")
+    assert out.returncode == 1 and "2026-12-05T08:41:29Z" in out.stderr and calls == []
+
+    out, calls = ctl.run("u4", "once", "https://a.test/", "phish", now="2026-12-05T08:41:29Z")
+    assert out.returncode == 0, out.stderr
+    smoke = "/var/lib/livecapture/smoke"
+    assert [(c["cmd"], c["argv"]) for c in calls] == [
+        ("ssh", [U4, f"install -d -o capture -g capture {smoke} && {PY} once https://a.test/ --data {smoke} --label phish"])
+    ]
 
 
 @pytest.mark.parametrize("args", [["u5", "pull"], ["pull"], [], ["../deploy/u4", "pull"], ["u4", "restart"]])
