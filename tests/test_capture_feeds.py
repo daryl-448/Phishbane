@@ -484,3 +484,12 @@ def test_chainpatrol_gives_each_site_and_page_once_without_listing_pages():
         "https://drain.test/claim",
     ]
     assert not PHISH_FEEDS["chainpatrol"].new_only and list(PHISH_FEEDS)[-1] == "chainpatrol"
+
+
+def test_chainpatrol_drops_a_page_whose_host_is_a_pattern_and_reads_a_scheme_in_any_case():
+    saved = json.dumps([
+        {"id": 1, "type": "PAGE", "content": "*.evil.test/claim"},
+        {"id": 2, "type": "PAGE", "content": "HTTPS://evil.test/claim"},
+        {"id": 3, "type": "PAGE", "content": "Http://plain.test/x"},
+    ])
+    assert PHISH_FEEDS["chainpatrol"].parse(saved) == ["https://evil.test/claim", "http://plain.test/x"]
