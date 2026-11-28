@@ -155,7 +155,7 @@ def download_chainpatrol(
     get: Callable[..., bytes], *, key: str, now: datetime | None = None, wait: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> bytes:
-    """The URL and PAGE assets that ChainPatrol blocked in the 48 h before now, as a JSON list of each one's id, type,
+    """The URL and PAGE assets that ChainPatrol blocked since 48 h before now, as a JSON list of each one's id, type,
     content, blockedAt, and livenessStatus. The API filters by the day of updatedAt, which ChainPatrol bumps when it
     checks an old block again, so the sweep asks for the window's UTC days and one more day on each side, in case
     ChainPatrol's days are not UTC days, and keeps assets by blockedAt."""
@@ -166,7 +166,7 @@ def download_chainpatrol(
 
     def recent(asset: dict) -> bool:
         try:
-            return since <= datetime.fromisoformat(asset["blockedAt"]) <= now
+            return since <= datetime.fromisoformat(asset["blockedAt"])
         except (KeyError, TypeError, ValueError):
             return False
 

@@ -312,7 +312,11 @@ def test_chainpatrol_download_sweeps_both_types_page_by_page_and_keeps_two_days_
             chainpatrol_asset(3, "URL", "edge.test", "2026-11-26T12:00:00.000Z"),
             chainpatrol_asset(4, "URL", "late.test", "2026-11-26T11:59:59.999Z"),
         ], None),
-        ("PAGE", None): ([chainpatrol_asset(5, "PAGE", "sites.google.com/view/x/home", "2026-11-27T00:00:00.000Z")], None),
+        ("PAGE", None): ([
+            chainpatrol_asset(5, "PAGE", "sites.google.com/view/x/home", "2026-11-27T00:00:00.000Z"),
+            # Blocked during the sweep, or by a clock a little ahead of the crawler's.
+            chainpatrol_asset(6, "PAGE", "drain.test/claim", "2026-11-28T12:00:01.000Z"),
+        ], None),
     }
     asked, waits = [], []
 
@@ -338,6 +342,8 @@ def test_chainpatrol_download_sweeps_both_types_page_by_page_and_keeps_two_days_
         {"id": 1, "type": "URL", "content": "sample-48.test", "blockedAt": "2026-11-28T11:59:00.000Z", "livenessStatus": "ALIVE"},
         {"id": 3, "type": "URL", "content": "edge.test", "blockedAt": "2026-11-26T12:00:00.000Z", "livenessStatus": "ALIVE"},
         {"id": 5, "type": "PAGE", "content": "sites.google.com/view/x/home", "blockedAt": "2026-11-27T00:00:00.000Z",
+         "livenessStatus": "ALIVE"},
+        {"id": 6, "type": "PAGE", "content": "drain.test/claim", "blockedAt": "2026-11-28T12:00:01.000Z",
          "livenessStatus": "ALIVE"},
     ]
 
