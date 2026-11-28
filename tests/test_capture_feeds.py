@@ -2,6 +2,7 @@ import gzip
 import json
 import random
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -292,6 +293,41 @@ def test_fetch_sends_the_callers_headers_to_the_url_and_not_across_a_redirect(re
     assert [(h["x-api-key"], h["content-type"], h["user-agent"]) for h in first] == [("fake-key", "application/json", "livecapture/0.1")]
     assert moved["path"] == "/moved" and moved["headers"]["user-agent"] == "livecapture/0.1"
     assert "x-api-key" not in moved["headers"]
+
+
+@pytest.fixture
+def trickle_server():
+    """A server whose body at `/<n>` is n bytes sent one every 20 ms, far inside any socket timeout."""
+
+    class Trickle(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            n = int(self.path.strip("/"))
+            self.send_response(200)
+            self.send_header("Content-Length", str(n))
+            self.end_headers()
+            try:
+                for _ in range(n):
+                    self.wfile.write(b"x")
+                    time.sleep(0.02)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Trickle)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+
+
+def test_fetch_fails_once_the_whole_call_runs_past_its_deadline(trickle_server):
+    assert fetch(f"{trickle_server}/5", timeout=5, deadline=5) == b"xxxxx"
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        fetch(f"{trickle_server}/500", timeout=5, deadline=0.5)
+    # The whole body would take 10 s.
+    assert time.monotonic() - started < 3
 
 
 CHAINPATROL_NOW = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)

@@ -59,15 +59,24 @@ _BANK = re.compile(r"bank|sparkasse|volksbank|raiffeisen", re.IGNORECASE)
 
 
 def fetch(
-    url: str, timeout: float = 30, limit: int = 64 << 20, data: bytes | None = None, headers: dict[str, str] | None = None
+    url: str, timeout: float = 30, limit: int = 64 << 20, data: bytes | None = None, headers: dict[str, str] | None = None,
+    deadline: float = 300,
 ) -> bytes:
     """GET the URL, or POST `data` when it is given. The caller's headers, such as an API key, go to this URL only:
-    urllib drops them when it follows a redirect."""
+    urllib drops them when it follows a redirect. `timeout` bounds each socket read, and `deadline` the whole call, so
+    a server that sends a byte now and then cannot hold the caller."""
+    started = time.monotonic()
     req = urllib.request.Request(url, data=data, headers={"User-Agent": USER_AGENT})
     for name, value in (headers or {}).items():
         req.add_unredirected_header(name, value)
+    body = bytearray()
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read(limit)
+        # read1 returns what one socket read gives, where read(n) would wait for all n bytes.
+        while len(body) < limit and (chunk := resp.read1(min(64 << 10, limit - len(body)))):
+            body += chunk
+            if time.monotonic() - started > deadline:
+                raise TimeoutError(f"{url} took more than {deadline} s")
+    return bytes(body)
 
 
 def web_url(line: str) -> str | None:
