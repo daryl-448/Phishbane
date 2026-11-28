@@ -1,0 +1,81 @@
+<!doctype html>
+<html><head><title>Hook edges</title><script src="hook_evm.js"></script></head>
+<body>
+<pre id="out"></pre>
+<script>
+// Each part sets its own window.ethereum. The hook knows connected accounts realm-wide, so each part uses its own.
+const B = '0x00000000219ab540356cBB839Cbe05303d7705Fa', C = '0xDAFEA492D9c6733ae3d56b7Ed1ADB60692c98Bc5';
+// A provider that, as MetaMask does, tells its listeners about accounts and chains before it answers.
+const emitting = (answers) => {
+  const listeners = {};
+  const emit = (event, arg) => (listeners[event] || []).forEach((fn) => fn(arg));
+  return {
+    on(event, fn) { (listeners[event] = listeners[event] || []).push(fn); return this; },
+    emit,
+    request({ method, params }) {
+      if (method === 'eth_requestAccounts') emit('accountsChanged', answers.accounts);
+      return Promise.resolve(method in answers ? answers[method] : null);
+    },
+  };
+};
+const tx = (p, to) => p.request({ method: 'eth_sendTransaction', params: [{ to, data: '0x' }] });
+
+finish(async () => {
+  const out = {};
+
+  // A page may mark or freeze the provider it gets.
+  window.ethereum = fixtureProvider();
+  const frozen = window.ethereum;
+  Object.defineProperty(frozen, 'marked', { value: 1 });
+  Object.freeze(frozen);
+  out.freeze = { marked: frozen.marked, keys: Object.keys(frozen).sort(), isFrozen: Object.isFrozen(frozen),
+                 chain: await frozen.request({ method: 'eth_chainId' }) };
+
+  // A listener's request sends to the account the wallet just announced.
+  window.ethereum = emitting({ accounts: [B], eth_requestAccounts: [B] });
+  const announcing = window.ethereum;
+  let sent;
+  announcing.on('accountsChanged', (accounts) => { sent = tx(announcing, accounts[0]); });
+  await announcing.request({ method: 'eth_requestAccounts' });
+  await sent;
+
+  // A connected wallet's selectedAddress is an account too.
+  window.ethereum = Object.assign(emitting({}), { selectedAddress: C });
+  const selected = window.ethereum;
+  await tx(selected, selected.selectedAddress.toLowerCase());
+
+  // A legacy JSON-RPC batch is one request per payload.
+  window.ethereum = {
+    sendAsync(payloads, callback) {
+      setTimeout(() => callback(null, payloads.map((p) => ({ id: p.id, jsonrpc: '2.0', result: ANSWERS[p.method] }))), 0);
+    },
+  };
+  out.batch = await new Promise((resolve) => window.ethereum.sendAsync([
+    { id: 1, jsonrpc: '2.0', method: 'eth_chainId' },
+    { id: 2, jsonrpc: '2.0', method: 'eth_sendTransaction', params: [{ to: TOKEN, data: approve(SPENDER, MAX) }] },
+  ], (err, res) => resolve(res.map((r) => r.result))));
+
+  // The chain follows a switch the page asks for and a change the wallet announces.
+  window.ethereum = emitting({ eth_chainId: '0x1' });
+  const switching = window.ethereum;
+  await switching.request({ method: 'eth_chainId' });
+  await switching.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: '0x89' }] });
+  await tx(switching, OTHER);
+  switching.emit('chainChanged', '0x2105');
+  await tx(switching, OTHER);
+
+  // An EIP-6963 listener gets the event as dispatched.
+  const seen = [];
+  const announced = Object.freeze({ info: Object.freeze({ uuid: 'u', name: 'Edge', icon: '', rdns: 'test.edge' }), provider: fixtureProvider() });
+  window.addEventListener('eip6963:announceProvider', (e) => {
+    seen.push({ window: e.currentTarget === window, path: e.composedPath().length, custom: e instanceof CustomEvent,
+                proxied: e.detail.provider !== announced.provider, isFixture: e.detail.provider.isFixture });
+    e.stopImmediatePropagation();
+  });
+  window.addEventListener('eip6963:announceProvider', () => seen.push('second listener'));
+  window.dispatchEvent(new CustomEvent('eip6963:announceProvider', { detail: announced }));
+  out.announce = seen;
+  return out;
+});
+</script>
+</body></html>

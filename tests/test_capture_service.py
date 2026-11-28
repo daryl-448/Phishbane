@@ -173,6 +173,22 @@ def test_homepages_come_from_the_enabled_lists_in_turn(tmp_path):
     assert [t.url for t in replay.take(fresh, 7)] == [t.url for t in claimed]
 
 
+def test_a_used_up_list_keeps_the_others_in_turn(tmp_path):
+    paths = service.Paths(tmp_path)
+    _write(paths.feeds / "tranco" / "GQ9JK.csv", "".join(f"{r},site{r}.test\n" for r in range(1, 6)))
+    _write(paths.feeds / "defillama" / "protocols.json", json.dumps([{"url": "https://dapp.test"}]))
+    _write(paths.feeds / "coingecko" / "exchanges.json", json.dumps([{"url": f"https://cex{i}.test"} for i in range(3)]))
+    benign = service.Benign({name: feeds.BENIGN_LISTS[name] for name in ("tranco", "defillama", "coingecko")})
+    benign.load(paths.feeds)
+    db = TaskDB(paths.db)
+    taken = []
+    for _ in range(8):
+        tasks = benign.take(db, 1)
+        db.enqueue(tasks, seen_at=1.0)
+        taken += [t.source for t in tasks]
+    assert taken == ["tranco", "defillama", "coingecko", "tranco", "coingecko", "tranco", "coingecko", "tranco"]
+
+
 def test_a_site_an_earlier_crypto_list_holds_drops_from_the_later_ones(tmp_path):
     paths = service.Paths(tmp_path)
     _write(paths.feeds / "tranco" / "GQ9JK.csv", "1,uniswap.org\n")

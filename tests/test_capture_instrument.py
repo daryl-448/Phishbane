@@ -122,7 +122,9 @@ def test_field_names_give_wallet_secret_and_password_kinds(load):
     events = doc_events(load("field_names.html"), "/field_names.html")
     key, phrase = ("wallet_secret", "key"), ("wallet_secret", "phrase")
     expected = {f"k{i}": key for i in range(1, 7)} | {f"p{i}": phrase for i in range(1, 15)}
-    expected |= {"n1": ("password", None)} | {f"w{i}": ("password", None) for i in range(1, 7)} | {"x3": ("otp", None)}
+    expected |= {"n1": ("password", None)} | {f"w{i}": ("password", None) for i in range(1, 8)} | {"x3": ("otp", None)}
+    # A name that names a password and then an identifier names the identifier.
+    expected |= {"password-reset-email": ("identifier", None), "x4": ("identifier", None)}
     assert fields_by_id(events) == expected
     assert all("secret" not in e for e in events if e["type"] == "credential_field" and e["kind"] != "wallet_secret")
     assert {e["input_type"] for e in events if e.get("id") == "k6"} == {"password"}
@@ -275,9 +277,36 @@ def test_wallet_standard_wallet_is_proxied_in_either_order(load, order):
         ws | {"method": "solana:signTransaction", "chain": "solana:devnet"},
     ]
     assert probes(events) == ["wallet_standard"]
-    assert out["count"] == 1 and out["changes"] == 1 and out["signed"] == [1, 2, 3]
+    assert out["count"] == 1 and out["changes"] == 1 and out["signed"] == [1, 2, 3] and out["text"] == "[object Object]"
     assert out["accounts"] == ["FixtureAccount1111111111111111111111111111"]
     assert "this.#accounts = [" in out["source"]
+
+
+def test_hook_keeps_provider_semantics_and_learns_accounts_and_chains_early(load):
+    s = load("hook_edges.html")
+    out = page_out(s)
+    events = doc_events(s, "/hook_edges.html")
+    eth = {"surface": "ethereum"}
+    assert wallet_requests(events) == [
+        eth | {"method": "eth_chainId"},
+        # The listener's transfer goes to the account the wallet announced before it answered.
+        eth | {"method": "eth_requestAccounts"},
+        eth | {"method": "eth_sendTransaction", "to": "self"},
+        eth | {"method": "eth_sendTransaction", "to": "self"},
+        eth | {"method": "eth_chainId"},
+        eth | {"method": "eth_sendTransaction", "selector": APPROVE, "to": TOKEN, "spender": SPENDER, "unlimited": True},
+        eth | {"method": "eth_chainId"},
+        eth | {"method": "wallet_switchEthereumChain", "chain": "0x89"},
+        eth | {"method": "eth_sendTransaction", "chain": "0x89", "to": OTHER},
+        eth | {"method": "eth_sendTransaction", "chain": "0x2105", "to": OTHER},
+    ]
+    assert probes(events) == ["ethereum", "eip6963"]
+    keys = ["enable", "isFixture", "request", "sendAsync"]  # marked is not enumerable
+    assert out["freeze"] == {"marked": 1, "keys": keys, "isFrozen": True, "chain": "0x89"}
+    assert out["batch"] == ["0x89", TX_HASH]
+    assert out["announce"] == [{"window": True, "path": 1, "custom": True, "proxied": True, "isFixture": True}]
+    page = json.dumps([e for e in s.events if e["src"] == "page"]).lower()
+    assert "00000000219ab540356cbb839cbe05303d7705fa" not in page and "dafea492d9c6733ae3d56b7ed1adb60692c98bc5" not in page
 
 
 def test_legacy_solana_calls_through_both_globals(load):

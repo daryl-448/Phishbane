@@ -10,6 +10,7 @@
   const getDesc = Object.getOwnPropertyDescriptor;
   const dispatch = EventTarget.prototype.dispatchEvent, listen = EventTarget.prototype.addEventListener;
   const CE = CustomEvent, EventC = Event, ErrorC = Error, PromiseC = Promise, U8 = Uint8Array, Big = BigInt;
+  const isArray = Array.isArray;
   const stringify = JSON.stringify, microtask = W.queueMicrotask, loc = W.location;
   const cryptoObj = W.crypto, getRandom = Crypto.prototype.getRandomValues;
   const perf = W.performance, perfNow = Performance.prototype.now, origin = perf.timeOrigin;
@@ -23,7 +24,8 @@
   const quantity = (x) => '0x' + apply(bigToString, x, [16]);
   const utf8 = (s) => apply(encode, encoder, [s]);
   const random = (n) => { const b = new U8(n); apply(getRandom, cryptoObj, [b]); return b; };
-  const fromBytes = (b) => { let x = 0n; for (let i = 0; i < b.length; i++) x = (x << 8n) | Big(b[i]); return x; };
+  // Reads n bytes by index, never through a typed-array getter that a page can replace to see a nonce.
+  const fromBytes = (b, n) => { let x = 0n; for (let i = 0; i < n; i++) x = (x << 8n) | Big(b[i]); return x; };
   const HEX_DIGIT = table({});
   for (let i = 0; i < 16; i++) HEX_DIGIT[i.toString(16)] = HEX_DIGIT[i.toString(16).toUpperCase()] = i;
   const isHex = (s) => {
@@ -126,7 +128,7 @@
   // ECDSA with a fresh random nonce, low s, and v = 27 + recovery id. The key holds nothing.
   const sign = (z) => {
     for (;;) {
-      const k = fromBytes(random(32));
+      const k = fromBytes(random(32), 32);
       if (k === 0n || k >= N) continue;
       const R = multiply(k), r = mod(R[0], N);
       let s = mod(inverse(k, N) * (z + r * KEY), N), recovery = R[1] & 1n;
@@ -287,6 +289,7 @@
 
   const EVM = table({
     eth_accounts: () => result(evmConnected ? [CONFIG.evm] : []),
+    eth_coinbase: () => result(evmConnected ? CONFIG.evm : null),
     eth_requestAccounts: () => result(connectEvm()),
     wallet_requestPermissions: () => { connectEvm(); return result(permissions()); },
     wallet_getPermissions: () => result(evmConnected ? permissions() : []),
@@ -327,18 +330,35 @@
     const ok = args !== null && typeof args === 'object';
     return settle(respond(EVM, ok ? args.method : undefined, ok ? args.params : undefined));
   };
-  const sendAsync = (payload, callback) => {
+  const answer = (payload) => {
     const ok = payload !== null && typeof payload === 'object';
     const out = respond(EVM, ok ? payload.method : undefined, ok ? payload.params : undefined);
     const response = { id: ok ? payload.id : undefined, jsonrpc: '2.0' };
     if (out.answer === 'result') response.result = out.value;
     else response.error = { code: out.code, message: out.message };
-    if (typeof callback === 'function') apply(microtask, W, [() => callback(out.answer === 'result' ? null : failure(out), response)]);
+    return [out, response];
+  };
+  // A legacy JSON-RPC batch gets an array of responses and no error, as MetaMask's sendAsync answers one.
+  const sendAsync = (payload, callback) => {
+    let err = null, response;
+    if (isArray(payload)) {
+      response = [];
+      for (let i = 0; i < payload.length; i++) response[i] = answer(payload[i])[1];
+    } else {
+      const one = answer(payload);
+      if (one[0].answer !== 'result') err = failure(one[0]);
+      response = one[1];
+    }
+    if (typeof callback === 'function') apply(microtask, W, [() => callback(err, response)]);
   };
   let rpcId = 0;
-  // send(method, params) answers the whole JSON-RPC response, as MetaMask's does; send(payload, callback) is sendAsync.
+  // As MetaMask's: send(method, params) answers the whole JSON-RPC response, send(payload, callback) is sendAsync, and
+  // send(payload) answers synchronously.
   const send = (methodOrPayload, paramsOrCallback) => {
-    if (typeof methodOrPayload !== 'string') return sendAsync(methodOrPayload, paramsOrCallback);
+    if (typeof methodOrPayload !== 'string') {
+      if (typeof paramsOrCallback === 'function' || isArray(methodOrPayload)) return sendAsync(methodOrPayload, paramsOrCallback);
+      return answer(methodOrPayload)[1];
+    }
     const out = respond(EVM, methodOrPayload, paramsOrCallback);
     return settle(out.answer === 'result' ? result({ id: ++rpcId, jsonrpc: '2.0', result: out.value }) : out);
   };
@@ -381,11 +401,16 @@
   let pk = 0n;
   for (const ch of CONFIG.solana) pk = pk * 58n + BigInt(ALPHABET.indexOf(ch));
   for (let i = 31; i >= 0; i--, pk >>= 8n) KEY_BYTES[i] = Number(pk & 0xffn);
+  // The methods of @solana/web3.js's PublicKey that kits call on a wallet's key.
   const publicKey = freeze({
     toBase58: () => CONFIG.solana,
     toString: () => CONFIG.solana,
     toJSON: () => CONFIG.solana,
     toBytes: () => new U8(KEY_BYTES),
+    toBuffer: () => new U8(KEY_BYTES),
+    equals: (other) => {
+      try { return other.toBase58() === CONFIG.solana; } catch (e) { return false; }
+    },
   });
   const SOLANA_CHAINS = freeze(['solana:mainnet', 'solana:devnet', 'solana:testnet']);
   let solanaConnected = false;

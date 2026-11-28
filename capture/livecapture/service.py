@@ -131,17 +131,21 @@ class Benign:
                     waiting = True
 
     def take(self, db: TaskDB, n: int) -> list[Task]:
+        """Up to n homepage tasks. The turn moves over every enabled list, so a list that is used up or not loaded
+        keeps its place in the rotation and the others keep their order."""
         out: list[Task] = []
         now = now_ms()
-        walks = [self.walks[name] for name in self.lists if name in self.walks]
-        while len(out) < n and walks:
-            walk = walks[self.turn % len(walks)]
-            task = walk.take(db, now)
-            if task is None:
-                walks.remove(walk)
-                continue
-            out.append(task)
+        names = list(self.lists)
+        idle = 0
+        while len(out) < n and idle < len(names):
+            walk = self.walks.get(names[self.turn % len(names)])
             self.turn += 1
+            task = walk.take(db, now) if walk else None
+            if task is None:
+                idle += 1
+            else:
+                idle = 0
+                out.append(task)
         return out
 
 

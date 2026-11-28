@@ -23,6 +23,9 @@ G = (
     0x483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8,
 )
 BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+# ed25519 (RFC 8032), whose points are Solana addresses.
+ED_P = 2**255 - 19
+ED_D = -121665 * pow(121666, -1, ED_P) % ED_P
 
 # Keccak-f[1600]: round constants, and rotation offsets by lane x + 5y.
 _RC = (
@@ -42,12 +45,31 @@ _RATE = 136
 class Wallet:
     key: str  # secp256k1 private key, 64 lowercase hex digits
     evm: str  # lowercase 0x address of key
-    solana: str  # base58 of 32 random bytes; nothing is ever signed with it
+    solana: str  # base58 of a random ed25519 point; nothing is ever signed with it
 
 
 def new_wallet() -> Wallet:
     key = f"{secrets.randbelow(N - 1) + 1:064x}"
-    return Wallet(key, evm_address(key), _base58(secrets.token_bytes(32)))
+    return Wallet(key, evm_address(key), _base58(_ed25519_point()))
+
+
+def on_curve(encoded: bytes) -> bool:
+    """Whether 32 bytes encode an ed25519 point. Kits reject a Solana wallet whose address is off the curve, as
+    @solana/spl-token's getAssociatedTokenAddressSync does."""
+    y = int.from_bytes(encoded, "little") & ((1 << 255) - 1)
+    if y >= ED_P:
+        return False
+    x2 = (y * y - 1) * pow(ED_D * y * y + 1, -1, ED_P) % ED_P
+    if x2 == 0:
+        return encoded[31] >> 7 == 0
+    return pow(x2, (ED_P - 1) // 2, ED_P) == 1
+
+
+def _ed25519_point() -> bytes:
+    while True:
+        b = secrets.token_bytes(32)
+        if on_curve(b):
+            return b
 
 
 def stub_script(wallet: Wallet, *, fake_holdings: bool) -> str:

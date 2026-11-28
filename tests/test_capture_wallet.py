@@ -9,7 +9,9 @@ from pathlib import Path
 
 import pytest
 from livecapture.crawl import FORWARDER, PREFIX
-from livecapture.wallet import PLACEHOLDER, Wallet, evm_address, keccak256, new_wallet, phrase, private_key_hex, stub_script
+from livecapture.wallet import (
+    PLACEHOLDER, Wallet, evm_address, keccak256, new_wallet, on_curve, phrase, private_key_hex, stub_script,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 WORDS = (ROOT / "capture" / "livecapture" / "bip39-english.txt").read_text().split()
@@ -28,6 +30,24 @@ def b58decode(s: str) -> bytes:
         n = n * 58 + BASE58.index(ch)
     body = n.to_bytes((n.bit_length() + 7) // 8, "big") if n else b""
     return bytes(len(s) - len(s.lstrip("1"))) + body
+
+
+ED_P = 2**255 - 19
+ED_D = 37095705934669439343138083508754565189542113879843219016388785533085940283555  # RFC 8032, section 5.1
+
+
+def decodes_as_point(encoded: bytes) -> bool:
+    """RFC 8032, section 5.1.3: recover x from y, then check the curve equation."""
+    y = int.from_bytes(encoded, "little") & ((1 << 255) - 1)
+    if y >= ED_P:
+        return False
+    u, v = (y * y - 1) % ED_P, (ED_D * y * y + 1) % ED_P
+    x = u * pow(v, 3, ED_P) * pow(u * pow(v, 7, ED_P), (ED_P - 5) // 8, ED_P) % ED_P
+    if v * x * x % ED_P == -u % ED_P:
+        x = x * pow(2, (ED_P - 1) // 4, ED_P) % ED_P
+    if v * x * x % ED_P != u or (x == 0 and encoded[31] >> 7):
+        return False
+    return (-x * x + y * y - 1 - ED_D * x * x * y * y) % ED_P == 0
 
 
 def checksum_holds(words: list[str]) -> bool:
@@ -58,6 +78,17 @@ def test_new_wallet_is_a_fresh_key_with_its_addresses():
         assert re.fullmatch(r"[0-9a-f]{64}", w.key) and 1 <= int(w.key, 16) < N
         assert w.evm == evm_address(w.key)
         assert len(b58decode(w.solana)) == 32
+
+
+def test_solana_address_is_an_ed25519_point():
+    # RFC 8032 section 7.1 TEST 1's public key, and the base point.
+    for key in ("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", "58" + "66" * 31):
+        assert on_curve(bytes.fromhex(key)) and decodes_as_point(bytes.fromhex(key))
+    rng = random.Random(7)
+    samples = [rng.randbytes(32) for _ in range(400)]
+    assert [on_curve(b) for b in samples] == [decodes_as_point(b) for b in samples]
+    assert 100 < sum(map(on_curve, samples)) < 300
+    assert all(decodes_as_point(b58decode(new_wallet().solana)) for _ in range(20))
 
 
 def test_stub_script_is_a_function_of_wallet_and_setting():
@@ -217,14 +248,22 @@ def test_legacy_evm_paths(open_tab, wallet):
         send: await ethereum.send('eth_chainId', []),
         sendAsync: await callback((cb) => ethereum.sendAsync({ id: 7, jsonrpc: '2.0', method: 'eth_accounts', params: [] }, cb)),
         sendCallback: await callback((cb) => ethereum.send({ id: 8, jsonrpc: '2.0', method: 'eth_sign', params: [] }, cb)),
+        sendSync: ethereum.send({ id: 9, jsonrpc: '2.0', method: 'eth_accounts' }),
+        batch: await callback((cb) => ethereum.sendAsync([
+          { id: 10, jsonrpc: '2.0', method: 'eth_chainId' }, { id: 11, jsonrpc: '2.0', method: 'eth_sendTransaction', params: [{}] },
+        ], cb)),
       };
     }""")
     assert out["enable"] == [wallet.evm]
     assert out["send"]["result"] == "0x1" and out["send"]["jsonrpc"] == "2.0"
     assert out["sendAsync"] == [None, {"id": 7, "jsonrpc": "2.0", "result": [wallet.evm]}]
     assert out["sendCallback"][0] == 4001 and out["sendCallback"][1]["error"]["code"] == 4001
+    assert out["sendSync"] == {"id": 9, "jsonrpc": "2.0", "result": [wallet.evm]}
+    assert out["batch"][0] is None
+    assert [r.get("result", r.get("error", {}).get("code")) for r in out["batch"][1]] == ["0x1", 4001]
     assert tab.answers() == [
         ("eth_requestAccounts", "result"), ("eth_chainId", "result"), ("eth_accounts", "result"), ("eth_sign", "reject"),
+        ("eth_accounts", "result"), ("eth_chainId", "result"), ("eth_sendTransaction", "reject"),
     ]
 
 
@@ -343,6 +382,23 @@ def test_personal_sign_recovers_to_the_wallet_in_either_parameter_order(open_tab
     assert tab.answers() == [("personal_sign", "result")] * 18
 
 
+def test_personal_sign_reads_no_secret_through_a_page_getter(open_tab, wallet):
+    tab = open_tab("stub_blank.html", stub(wallet))
+    seen = tab.page.evaluate("""async () => {
+      // A page that replaces the typed-array length getter sees every array whose length the stub reads that way.
+      const proto = Object.getPrototypeOf(Uint8Array.prototype), length = Object.getOwnPropertyDescriptor(proto, 'length');
+      const seen = [];
+      Object.defineProperty(proto, 'length', { configurable: true, get() { const n = length.get.call(this); seen.push(n); return n; } });
+      await ethereum.request({ method: 'eth_requestAccounts' });
+      await ethereum.request({ method: 'personal_sign', params: ['0x68656c6c6f20776f726c64', ethereum.selectedAddress] });
+      Object.defineProperty(proto, 'length', length);
+      return seen;
+    }""")
+    # The message is 11 bytes, so the signed text is 39. The 32-byte nonce, which with the signature gives the key,
+    # is never read through the getter.
+    assert 39 in seen and 32 not in seen
+
+
 def test_python_keccak256_and_addresses_match_ethers(open_tab):
     tab = open_tab("stub_ethers.html")
     data = bytes(range(256)) * 2
@@ -415,6 +471,7 @@ def test_legacy_solana_provider(open_tab, wallet):
       };
       const { publicKey } = await solana.connect();
       out.connected = [publicKey.toBase58(), publicKey.toString(), solana.publicKey.toBase58(), solana.isConnected];
+      out.key = [Array.from(publicKey.toBuffer()), publicKey.equals(solana.publicKey), publicKey.equals({ toBase58: () => 'x' })];
       out.trustedAfter = (await solana.connect({ onlyIfTrusted: true })).publicKey.toBase58();
       out.viaRequest = (await solana.request({ method: 'connect' })).publicKey.toBase58();
       out.signing = [
@@ -429,6 +486,7 @@ def test_legacy_solana_provider(open_tab, wallet):
     assert out["same"] is True and out["phantom"] is True
     assert out["before"] == [None, False] and out["trusted"] == 4001
     assert out["connected"] == [wallet.solana, wallet.solana, wallet.solana, True]
+    assert out["key"] == [list(b58decode(wallet.solana)), True, False]
     assert out["trustedAfter"] == out["viaRequest"] == wallet.solana
     assert out["signing"] == [4001] * 5 and out["unknown"] == 4200
     assert out["events"] == [wallet.solana]

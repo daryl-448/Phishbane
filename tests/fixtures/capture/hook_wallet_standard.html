@@ -86,6 +86,7 @@ if (!walletFirst) registerWallet(new FixtureWallet());
   let changes = 0;
   wallet.features['standard:events'].on('change', () => { changes++; });
   const connected = await wallet.features['standard:connect'].connect();
+  const text = String(wallet.features['solana:signTransaction']); // reads toString, which is no wallet call
   const signed = await wallet.features['solana:signTransaction'].signTransaction({
     account: wallet.accounts[0], transaction: new Uint8Array([1, 2, 3]), chain: 'solana:devnet',
   });
@@ -93,6 +94,7 @@ if (!walletFirst) registerWallet(new FixtureWallet());
     count: mine.length,
     accounts: connected.accounts.map((a) => a.address),
     changes,
+    text,
     signed: Array.from(signed[0].signedTransaction),
     source: wallet.features['standard:connect'].connect.toString(),
   };

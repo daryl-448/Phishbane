@@ -174,7 +174,9 @@
   const ID_NAME = /user|log[\s_-]?in|e ?mail|account|phone/;
   const OTP_NAME = /one[\s_-]?time|(^|[^a-z])otp|(^|[^a-z])pin([^a-z]|$)|passcode|verification[\s_-]?code|2fa|mfa|totp/;
   const CARD_NAME = /card[\s_-]?(number|num|no)|cc[\s_-]?(number|num|no)|cvv|cvc/;
-  const PASSWORD_NAME = /pass ?(?:word|wd)(?!less)|(?<![a-z])pwd(?![a-z])/;
+  // A password word that no identifier word follows in the same name, so `loginPassword` names a password and
+  // `password-reset-email` an email.
+  const PASSWORD_NAME = new RegExp('(?:pass ?(?:word|wd)(?!less)|(?<![a-z])pwd(?![a-z]))(?![^|]*(?:' + ID_NAME.source + '))');
   const KEY_NAME = /priv(?:ate)? ?keys?/;
   const PHRASE_NAME = /(?:seed|recovery|backup) ?(?:phrase|words?)|secret ?phrase|mnemonic|pass ?phrase|(?<!\d)(?:12|15|18|21|24) ?words?|(?:recovery|wallet) ?seed/;
   // The grid rule: 12, 18, or 24 text or password inputs in one group, on a page whose title or text names a phrase.
@@ -187,7 +189,7 @@
     let label = '';
     const labels = el.labels;
     for (let i = 0; labels && i < labels.length; i++) label += ' ' + (labels[i].textContent || '').slice(0, 200);
-    return [attr(el, 'name'), attr(el, 'id'), attr(el, 'placeholder'), attr(el, 'aria-label'), label].join(' ')
+    return [attr(el, 'name'), attr(el, 'id'), attr(el, 'placeholder'), attr(el, 'aria-label'), label].join(' | ')
       .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/([a-z\d])([A-Z])/g, '$1 $2').replace(/[\s_.-]+/g, ' ').toLowerCase();
   };
   const secretOf = (names) => (KEY_NAME.test(names) ? 'key' : PHRASE_NAME.test(names) ? 'phrase' : null);
@@ -356,6 +358,7 @@
   // one wallet_request before it reaches the real provider (DESIGN.md "Live monitoring").
   const rGet = R.get, rSet = R.set, rHas = R.has, rOwnKeys = R.ownKeys, rGetDesc = R.getOwnPropertyDescriptor;
   const rDefine = R.defineProperty, rDelete = R.deleteProperty, rGetProto = R.getPrototypeOf, rSetProto = R.setPrototypeOf;
+  const rPreventExt = R.preventExtensions;
   const freeze = Object.freeze, isArray = Array.isArray, parse = JSON.parse, Big = BigInt, pThen = Promise.prototype.then;
   const eventType = getDesc(Event.prototype, 'type').get;
   const table = (o) => Object.assign(create(null), o);
@@ -380,6 +383,7 @@
   const hexChain = (v) => { const n = big(v); return n === null ? null : '0x' + n.toString(16); };
   const huge = (v) => { const n = big(v); return n === null ? null : n >= TWO128; };
   const selfOr = (address) => { const a = address.toLowerCase(); return accounts[a] ? 'self' : a; };
+  const addAccounts = (v) => { if (isArray(v)) for (let i = 0; i < v.length; i++) if (typeof v[i] === 'string') accounts[v[i].toLowerCase()] = 1; };
   // selector -> [argument that is the spender, argument that is the amount, the amount is an approve-all flag]
   const APPROVALS = table({
     '0x095ea7b3': [0, 1], // approve(spender, amount)
@@ -409,7 +413,7 @@
   });
   const TX_METHODS = table({ eth_sendTransaction: 1, eth_signTransaction: 1 });
   const TYPED_METHODS = table({ eth_signTypedData: 1, eth_signTypedData_v1: 1, eth_signTypedData_v3: 1, eth_signTypedData_v4: 1 });
-  const LEARN_METHODS = table({ eth_accounts: 1, eth_requestAccounts: 1, eth_chainId: 1 });
+  const LEARN_METHODS = table({ eth_accounts: 1, eth_requestAccounts: 1, eth_chainId: 1, wallet_switchEthereumChain: 1 });
   const EVM_CALLS = table({ request: 1, enable: 1, send: 1, sendAsync: 1 });
   const SOLANA_CALLS = table({
     connect: 1, disconnect: 1, signTransaction: 1, signAllTransactions: 1, signAndSendTransaction: 1, signMessage: 1, request: 1,
@@ -477,18 +481,30 @@
     flushCounts(d);
     send(d, 'wallet_request', f);
   };
-  const remember = (real, method, v) => {
-    if (obj(v) && 'result' in v) v = v.result;
-    if (method === 'eth_chainId') { const c = hexChain(v); if (c) apply(wmSet, chains, [real, c]); }
-    else if (isArray(v)) for (let i = 0; i < v.length; i++) if (typeof v[i] === 'string') accounts[v[i].toLowerCase()] = 1;
+  // Learns the accounts or the chain from the answer to request f. A JSON-RPC response carries the answer as `result`.
+  const remember = (real, f, v) => {
+    if (obj(v) && ('result' in v || 'error' in v)) { if (v.error) return; v = v.result; }
+    if (f.method === 'eth_chainId') { const c = hexChain(v); if (c) apply(wmSet, chains, [real, c]); }
+    else if (f.method === 'wallet_switchEthereumChain') { if (f.chain) apply(wmSet, chains, [real, f.chain]); }
+    else addAccounts(v);
   };
-  const learn = (real, method, v) => {
-    try { apply(pThen, v, [guard((x) => remember(real, method, x)), noop]); return; } catch (e) {}
-    remember(real, method, v);
+  const learn = (real, f, v) => {
+    try { apply(pThen, v, [guard((x) => remember(real, f, x)), noop]); return; } catch (e) {}
+    remember(real, f, v);
   };
-  // Emits the wallet_request for one call, and returns the EVM method whose answer teaches accounts or the chain.
+  // The [method, params] of each EVM call. A legacy JSON-RPC batch makes one call per payload.
+  const evmCalls = (key, args) => {
+    const a = args[0];
+    if (key === 'enable') return [['eth_requestAccounts']];
+    if (key === 'send' && typeof a === 'string') return [[a, args[1]]];
+    const payloads = isArray(a) ? a : [a], out = [];
+    for (let i = 0; i < payloads.length; i++) out[i] = obj(payloads[i]) ? [payloads[i].method, payloads[i].params] : [];
+    return out;
+  };
+  // Emits the wallet_request of each call, and returns the request whose answer teaches the accounts or the chain.
   const record = (h, key, args) => {
     if (h.role === 'feature') {
+      if (!rGetDesc(h.real, key)) return null; // inherited, such as toString
       const f = walletRequest(h.surface, h.feature), input = args[0];
       if (obj(input) && typeof input.chain === 'string') f.chain = input.chain;
       emit(f);
@@ -499,24 +515,40 @@
       return null;
     }
     if (h.role !== 'evm' || !EVM_CALLS[key]) return null;
-    const a = args[0];
-    let method, params;
-    if (key === 'enable') method = 'eth_requestAccounts';
-    else if (key === 'send' && typeof a === 'string') { method = a; params = args[1]; }
-    else {
-      const payload = isArray(a) ? a[0] : a;
-      if (obj(payload)) { method = payload.method; params = payload.params; }
+    const calls = evmCalls(key, args), fs = [];
+    for (let i = 0; i < calls.length; i++) {
+      const f = walletRequest(h.surface, calls[i][0]);
+      try { decodeEvm(f, calls[i][1]); } catch (e) {}
+      if (!f.chain) f.chain = apply(wmGet, chains, [h.real]) || null;
+      emit(f);
+      fs[i] = f;
     }
-    const f = walletRequest(h.surface, method);
-    try { decodeEvm(f, params); } catch (e) {}
-    if (!f.chain) f.chain = apply(wmGet, chains, [h.real]) || null;
-    emit(f);
-    if (!LEARN_METHODS[f.method]) return null;
-    const cb = args[1];
+    const a = args[0], cb = args[1];
     if (key !== 'request' && typeof a !== 'string' && typeof cb === 'function') {
-      args[1] = function (err, res) { try { remember(h.real, f.method, res); } catch (e) {} return apply(cb, this, arguments); };
+      args[1] = function (err, res) {
+        try {
+          const rs = isArray(a) ? res : [res];
+          for (let i = 0; !err && isArray(rs) && i < fs.length; i++) if (LEARN_METHODS[fs[i].method]) remember(h.real, fs[i], rs[i]);
+        } catch (e) {}
+        return apply(cb, this, arguments);
+      };
+      return null;
     }
-    return f.method;
+    return fs.length === 1 && LEARN_METHODS[fs[0].method] ? fs[0] : null;
+  };
+
+  // A wallet announces accounts and chain changes to listeners before it answers the request that caused them. The hook
+  // listens on the real provider before the page can listen through a proxy, so a page listener's request sees them.
+  const watched = new WM();
+  const watch = (real) => {
+    if (apply(wmHas, watched, [real])) return;
+    apply(wmSet, watched, [real, 1]);
+    try {
+      const subscribe = rGet(real, 'on', real);
+      if (typeof subscribe !== 'function') return;
+      apply(subscribe, real, ['accountsChanged', guard(addAccounts)]);
+      apply(subscribe, real, ['chainChanged', guard((c) => { const id = hexChain(c); if (id) apply(wmSet, chains, [real, id]); })]);
+    } catch (e) {}
   };
 
   // Proxies. A provider may be frozen, so each proxy has a fresh shadow target and reads the real object with the real
@@ -558,26 +590,46 @@
       const v = rGet(real, key, real);
       if (v === real) return p;
       if (typeof v === 'function') return method(key, v);
+      if (role === 'evm' && key === 'selectedAddress') addAccounts([v]);
       const child = childRole(role, key);
       return child ? hookOf(v, child, surface, role === 'features' ? key : undefined) : v;
+    };
+    // The proxy invariants require the shadow target to hold each property the page makes non-configurable, and every
+    // property once the page prevents extensions, so those are copied to it.
+    const pin = (t, key) => {
+      const desc = rGetDesc(real, key);
+      if (desc && 'value' in desc) desc.value = read(key);
+      return !desc || rDefine(t, key, desc);
     };
     const p = new ProxyC({}, {
       get: (t, key) => read(key),
       set: (t, key, v) => rSet(real, key, v, real),
       has: (t, key) => rHas(real, key),
-      deleteProperty: (t, key) => rDelete(real, key),
-      defineProperty: (t, key, desc) => rDefine(real, key, desc),
+      deleteProperty: (t, key) => rDelete(real, key) && rDelete(t, key),
+      defineProperty: (t, key, desc) => {
+        if (!rDefine(real, key, desc)) return false;
+        const now = rGetDesc(real, key);
+        return (now && !now.configurable) || rGetDesc(t, key) ? pin(t, key) : true;
+      },
       ownKeys: () => rOwnKeys(real),
       getOwnPropertyDescriptor: (t, key) => {
-        const desc = rGetDesc(real, key);
-        if (desc) { desc.configurable = true; if ('value' in desc) desc.value = read(key); }
+        const desc = rGetDesc(real, key), pinned = rGetDesc(t, key);
+        if (desc) { desc.configurable = pinned ? pinned.configurable : true; if ('value' in desc) desc.value = read(key); }
         return desc;
       },
       getPrototypeOf: () => rGetProto(real),
       setPrototypeOf: (t, proto) => rSetProto(real, proto),
+      preventExtensions: (t) => {
+        if (!rPreventExt(real)) return false;
+        const ks = rOwnKeys(real);
+        for (let i = 0; i < ks.length; i++) pin(t, ks[i]);
+        rSetProto(t, rGetProto(real));
+        return rPreventExt(t);
+      },
     });
     mine[id] = p;
     apply(wmSet, reals, [p, real]);
+    if (role === 'evm') watch(real);
     return p;
   };
 
@@ -615,21 +667,36 @@
     };
     return freeze({ register });
   };
+  // The page's listener gets the real event with another detail. Its methods run on the real event, so currentTarget,
+  // composedPath, and stopImmediatePropagation behave as they would without the hook.
+  const withDetail = (e, detail) => {
+    const bound = create(null);
+    return new ProxyC(e, {
+      get(t, key) {
+        if (key === 'detail') return detail;
+        const v = rGet(t, key, t);
+        if (typeof v !== 'function' || key === 'constructor') return v;
+        if (!bound[key]) {
+          bound[key] = function () { return apply(v, t, arguments); };
+          apply(wmSet, natives, [bound[key], v]);
+        }
+        return bound[key];
+      },
+    });
+  };
   const hookedEvent = (e) => {
     const type = apply(eventType, e, []);
     if (type === 'eip6963:announceProvider') {
       probe('eip6963');
       const detail = e.detail;
-      if (obj(detail)) {
-        return new CE(type, { detail: freeze({ info: detail.info, provider: hookOf(detail.provider, 'evm', 'eip6963') }) });
-      }
+      if (obj(detail)) return withDetail(e, freeze({ info: detail.info, provider: hookOf(detail.provider, 'evm', 'eip6963') }));
     } else if (type === 'wallet-standard:register-wallet') {
       probe('wallet_standard');
       const callback = e.detail;
       if (typeof callback === 'function') {
         const detail = function (api) { return apply(callback, this, [wrapApi(api)]); };
         apply(wmSet, natives, [detail, callback]);
-        return new CE(type, { detail });
+        return withDetail(e, detail);
       }
     }
     return e;
