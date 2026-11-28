@@ -219,7 +219,7 @@ def test_the_pilot_deploy_sends_the_key_on_stdin_only(ctl):
     call = calls[secret[0]]
     assert (call["cmd"], call["argv"][0], call["stdin"]) == ("ssh", PILOT, f"CHAIN_PATROL_API={KEY}\n")
     assert all(part in call["argv"][-1] for part in ("umask 077", "/etc/livecapture/secrets.env", "chmod 600"))
-    assert not any("rm" in argv for argv in (c["argv"] for c in calls if c["cmd"] == "ssh"))
+    assert not [c["argv"] for c in calls if c["cmd"] == "ssh" and re.search(r"\brm\b", " ".join(c["argv"]))]
     assert not any(KEY in json.dumps([c["argv"], c["env"]]) for c in calls) and KEY not in out.stdout + out.stderr
     ssh = [c["argv"] for c in calls if c["cmd"] == "ssh"]
     assert ssh[-1] == [PILOT, "bash", "/opt/anti-phish/capture/deploy/setup.sh", "c5-pilot"] and secret[0] < len(calls) - 1
