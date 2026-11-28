@@ -132,7 +132,7 @@ REACHING = [
 ]
 
 
-def test_holdings_counts_loaded_captures_that_reach_a_transaction_or_typed_data_request(tmp_path):
+def test_holdings_counts_every_capture_that_reaches_a_transaction_or_typed_data_request_whatever_its_outcome(tmp_path):
     for i, method in enumerate(REACHING):
         write(tmp_path, wallet_record(f"fake{i}", "phish", True, ["eth_requestAccounts", method]))
     reads = ["eth_requestAccounts", "eth_accounts", "eth_chainId", "personal_sign", "eth_sign", "signMessage",
@@ -150,9 +150,11 @@ def test_holdings_counts_loaded_captures_that_reach_a_transaction_or_typed_data_
     report = cr.holdings(tmp_path)
     counts = {(label, arm): (a["captures"], a["loaded"], a["reached"], a["share"])
               for label, arms in report["arms"].items() for arm, a in arms.items()}
-    assert counts == {("phish", "fake"): (13, 13, 13, 1.0), ("phish", "empty"): (4, 3, 0, 0.0),
+    # empty2 timed out after its drain request, so it reaches, and it stays in its arm's denominator.
+    assert counts == {("phish", "fake"): (13, 13, 13, 1.0), ("phish", "empty"): (4, 3, 1, 0.25),
                       ("benign", "fake"): (1, 1, 1, 1.0), ("benign", "empty"): (1, 1, 0, 0.0)}
-    assert report["arms"]["phish"]["empty"]["wilson95"] == pytest.approx((0.0, 0.5615), abs=1e-4)
+    assert report["arms"]["phish"]["empty"]["outcomes"] == {"loaded": 3, "timeout": 1}
+    assert report["arms"]["phish"]["empty"]["wilson95"] == pytest.approx((0.0456, 0.6994), abs=1e-4)
     assert json.loads(json.dumps(report))["pick"] == "fake"
 
 
@@ -173,13 +175,22 @@ def test_holdings_picks_an_arm_only_when_the_phish_interval_excludes_zero(tmp_pa
     assert report["pick"] == pick
 
 
-def test_holdings_keep_splitting_while_an_arm_has_no_loaded_phish(tmp_path):
+def test_holdings_keep_splitting_while_an_arm_has_no_phish(tmp_path):
     for i in range(5):
         write(tmp_path, wallet_record(f"fake{i}", "phish", True, ["eth_sendTransaction"]))
-    write(tmp_path, wallet_record("empty0", "phish", False, [], outcome="nav_error"))
+    write(tmp_path, wallet_record("empty0", "benign", False, []))
     report = cr.holdings(tmp_path)
     assert report["phish_fake_minus_empty"] is None and report["pick"] == "split"
     assert report["arms"]["phish"]["empty"]["share"] is None
+
+
+def test_holdings_compares_arms_whose_phish_did_not_load(tmp_path):
+    for i in range(5):
+        write(tmp_path, wallet_record(f"fake{i}", "phish", True, ["eth_sendTransaction"], outcome="timeout"))
+    write(tmp_path, wallet_record("empty0", "phish", False, [], outcome="nav_error"))
+    report = cr.holdings(tmp_path)
+    assert report["phish_fake_minus_empty"]["difference"] == 1.0
+    assert report["arms"]["phish"]["fake"]["outcomes"] == {"timeout": 5}
 
 
 def test_holdings_keeps_the_24_hours_from_the_first_capture(tmp_path):

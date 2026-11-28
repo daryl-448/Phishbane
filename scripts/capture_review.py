@@ -228,31 +228,35 @@ PILOT_MS = 24 * 3_600_000
 
 def holdings(root: Path) -> dict:
     """The C5 pilot's rule for the holdings mode, fixed before the pilot, over the captures that started in the 24 h
-    from the first capture. Per label and arm, the arm being the record's crawler.wallet.fake_holdings: captures,
-    loaded captures, and loaded captures that reach a transaction or typed-data request, with the share that reach and
-    its Wilson interval. For phish, fake - empty with Newcombe's interval, and the pick: fake when the interval is
-    above zero, empty when it is below, and split otherwise."""
+    from the first capture. Per label and arm, the arm being the record's crawler.wallet.fake_holdings: the captures
+    by outcome, and those that reach a transaction or typed-data request, with the share of the arm's captures that
+    reach and its Wilson interval. Every capture counts whatever its outcome, because the crawler sets `loaded` only
+    at the end of its steps, so a drainer that times out during the claim step would otherwise drop out. For phish,
+    fake - empty with Newcombe's interval, and the pick: fake when the interval is above zero, empty when it is below,
+    and split otherwise."""
     start = first_start(root)
-    tally = {label: {arm: Counter() for arm in ("empty", "fake")} for label in ("phish", "benign")}
+    tally = {label: {arm: {"outcomes": Counter(), "reached": 0} for arm in ("empty", "fake")}
+             for label in ("phish", "benign")}
     for p in [] if start is None else capture_paths(root, start, start + PILOT_MS):
         rec = read(p)
         c = tally[rec["task"]["label"]]["fake" if rec["crawler"]["wallet"]["fake_holdings"] else "empty"]
-        c["captures"] += 1
-        if rec["outcome"] == "loaded":
-            c["loaded"] += 1
-            c["reached"] += reaches(rec)
+        c["outcomes"][rec["outcome"]] += 1
+        c["reached"] += reaches(rec)
+
+    def arm_report(c: dict) -> dict:
+        n = c["outcomes"].total()
+        return {"captures": n, "loaded": c["outcomes"]["loaded"], "outcomes": dict(sorted(c["outcomes"].items())),
+                "reached": c["reached"], "share": c["reached"] / n if n else None, "wilson95": wilson(c["reached"], n)}
+
     report = {
         "window": None if start is None else {"start": iso(start), "end": iso(start + PILOT_MS)},
-        "arms": {label: {arm: {"captures": c["captures"], "loaded": c["loaded"], "reached": c["reached"],
-                               "share": c["reached"] / c["loaded"] if c["loaded"] else None,
-                               "wilson95": wilson(c["reached"], c["loaded"])}
-                         for arm, c in arms.items()} for label, arms in tally.items()},
+        "arms": {label: {arm: arm_report(c) for arm, c in arms.items()} for label, arms in tally.items()},
         "phish_fake_minus_empty": None,
         "pick": "split",
     }
-    fake, empty = tally["phish"]["fake"], tally["phish"]["empty"]
-    if fake["loaded"] and empty["loaded"]:
-        d, lower, upper = newcombe(fake["reached"], fake["loaded"], empty["reached"], empty["loaded"])
+    fake, empty = report["arms"]["phish"]["fake"], report["arms"]["phish"]["empty"]
+    if fake["captures"] and empty["captures"]:
+        d, lower, upper = newcombe(fake["reached"], fake["captures"], empty["reached"], empty["captures"])
         report["phish_fake_minus_empty"] = {"difference": d, "newcombe95": (lower, upper)}
         report["pick"] = "fake" if lower > 0 else "empty" if upper < 0 else "split"
     return report
