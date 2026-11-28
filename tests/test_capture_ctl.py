@@ -4,6 +4,7 @@ clock. No host is contacted."""
 import gzip
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -120,6 +121,16 @@ def test_targets_on_u4s_host_stay_frozen_until_u5s_test_window_ends_and_no_host_
             assert "CTL_FROZEN_UNTIL" in env and datetime.fromisoformat(env["CTL_FROZEN_UNTIL"]) >= U5_TEST_END, name
     shared = Counter((env["CTL_HOST"], env["LIVECAPTURE_DATA"]) for env in targets.values())
     assert [pair for pair, n in shared.items() if n > 1] == []
+
+
+def test_every_variable_the_unit_reads_is_set_by_every_target():
+    unit = (DEPLOY / "livecapture.service").read_text()
+    exec_start = next(line for line in unit.splitlines() if line.startswith("ExecStart="))
+    # systemd passes ${VAR} as one argument and splits $VAR at whitespace.
+    braced, unbraced = set(re.findall(r"\$\{(\w+)\}", exec_start)), set(re.findall(r"\$(\w+)", exec_start))
+    assert "LIVECAPTURE_DATA" in braced - unbraced and "LIVECAPTURE_ARGS" in unbraced - braced
+    for target in DEPLOY.glob("*.env"):
+        assert braced | unbraced <= set(target_env(target)), target.name
 
 
 def test_u4_deploy_refuses_before_its_time_and_runs_after_it(ctl):
