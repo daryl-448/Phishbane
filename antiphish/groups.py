@@ -50,7 +50,7 @@ def near_duplicates(bags: pl.DataFrame) -> tuple[np.ndarray, np.ndarray]:
     return np.concatenate(left), np.concatenate(right)
 
 
-def _components(keys: list[pl.Series], pairs: tuple[np.ndarray, np.ndarray]) -> np.ndarray:
+def components(keys: list[pl.Series], pairs: tuple[np.ndarray, np.ndarray]) -> np.ndarray:
     """A component per row: rows that share a non-empty value of any key, or that pairs links, are one, transitively."""
     n = len(keys[0])
     rows, nodes, size = [pairs[0]], [pairs[1]], n
@@ -85,8 +85,8 @@ def assign(loaded: pl.DataFrame, starts: dict[str, float], splits: dict = timeli
     phish of an earlier split in splits, and null for a benign capture."""
     benign, phish = loaded.filter(pl.col("y") == 0), loaded.filter(pl.col("y") == 1)
     homes = benign.select(pl.when(pl.col("kind") == "home").then("loaded_reg_domain").otherwise(pl.lit(""))).to_series()
-    site = _components([benign["site"], homes], (np.empty(0, np.int64), np.empty(0, np.int64)))
-    kit = _components([phish["task_reg_domain"]], near_duplicates(phish.select("dom_keys", "dom_counts")))
+    site = components([benign["site"], homes], (np.empty(0, np.int64), np.empty(0, np.int64)))
+    kit = components([phish["task_reg_domain"]], near_duplicates(phish.select("dom_keys", "dom_counts")))
 
     def start(column: str) -> pl.Expr:
         return pl.col(column).replace_strict(starts, return_dtype=pl.Float64)
