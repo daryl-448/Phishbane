@@ -59,11 +59,11 @@ def now_ms() -> float:
     return round(time.time() * 1000, 1)
 
 
-def _split(task_id: str) -> bool:
+def _fake_for_half(task_id: str) -> bool:
     return int(hashlib.sha256(b"holdings:" + task_id.encode()).hexdigest(), 16) % 2 == 1
 
 
-HOLDINGS = {"empty": lambda task_id: False, "fake": lambda task_id: True, "split": _split}
+HOLDINGS = {"empty": lambda task_id: False, "fake": lambda task_id: True, "split": _fake_for_half}
 
 
 def process(

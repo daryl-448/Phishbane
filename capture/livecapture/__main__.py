@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import feeds, service
 
-KEY = "CHAIN_PATROL_API"
+CHAINPATROL_KEY_VAR = "CHAIN_PATROL_API"
 
 
 def _names(registry: dict, what: str):
@@ -53,12 +53,12 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     # Out of the environment first, so neither Playwright's driver nor Chromium inherits the key.
-    key = os.environ.pop(KEY, None)
+    key = os.environ.pop(CHAINPATROL_KEY_VAR, None)
     cli = parser()
     args = cli.parse_args(argv)
     if args.command == "run" and "chainpatrol" in args.feeds:
         if not key:
-            cli.error(f"the chainpatrol feed needs {KEY} in the environment")
+            cli.error(f"the chainpatrol feed needs {CHAINPATROL_KEY_VAR} in the environment")
         feed = args.feeds["chainpatrol"]
         args.feeds["chainpatrol"] = dataclasses.replace(feed, download=functools.partial(feed.download, key=key))
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stderr)
