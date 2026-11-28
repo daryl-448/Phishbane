@@ -477,7 +477,6 @@
     flushCounts(d);
     send(d, 'wallet_request', f);
   };
-  // Learns the chain and the connected accounts from an answer: a promise, a JSON-RPC response, or the value itself.
   const remember = (real, method, v) => {
     if (obj(v) && 'result' in v) v = v.result;
     if (method === 'eth_chainId') { const c = hexChain(v); if (c) apply(wmSet, chains, [real, c]); }
