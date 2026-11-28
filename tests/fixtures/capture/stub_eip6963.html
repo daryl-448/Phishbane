@@ -1,0 +1,26 @@
+<!doctype html>
+<html><head><title>EIP-6963</title></head>
+<body>
+<pre id="out"></pre>
+<script>
+const announced = [];
+window.addEventListener('eip6963:announceProvider', (e) => announced.push(e.detail));
+(async () => {
+  const counts = [announced.length];
+  for (let i = 0; i < 2; i++) {
+    window.dispatchEvent(new Event('eip6963:requestProvider'));
+    counts.push(announced.length);
+  }
+  const detail = announced[0], { info, provider } = detail;
+  const out = {
+    counts,
+    frozen: [Object.isFrozen(detail), Object.isFrozen(info), Object.isFrozen(provider)],
+    info: { name: info.name, rdns: info.rdns, uuid: info.uuid, icon: info.icon.split(',')[0] },
+    isWindowEthereum: provider === window.ethereum,
+    chain: await provider.request({ method: 'eth_chainId' }),
+    accounts: await provider.request({ method: 'eth_requestAccounts' }),
+  };
+  document.getElementById('out').textContent = JSON.stringify(out);
+})();
+</script>
+</body></html>

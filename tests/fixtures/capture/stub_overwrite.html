@@ -1,0 +1,67 @@
+<!doctype html>
+<html><head><title>Overwrite</title><script src="/vendor/ethers-6.13.5.umd.min.js"></script></head>
+<body>
+<pre id="out"></pre>
+<script>
+// Page code that replaces the APIs a wallet stub calls, uses the wallet, and then puts the APIs back.
+const REPLACED = [
+  [Reflect, 'apply'], [Function.prototype, 'apply'], [Function.prototype, 'call'],
+  [EventTarget.prototype, 'dispatchEvent'], [EventTarget.prototype, 'addEventListener'],
+  [window, 'CustomEvent'], [window, 'Event'], [window, 'Error'], [window, 'Promise'], [Promise.prototype, 'then'],
+  [JSON, 'stringify'], [Object, 'create'], [Object, 'freeze'], [Object, 'defineProperty'], [Object, 'assign'],
+  [Crypto.prototype, 'getRandomValues'], [Performance.prototype, 'now'], [TextEncoder.prototype, 'encode'],
+  [window, 'Uint8Array'], [window, 'BigInt'], [BigInt.prototype, 'toString'], [window, 'queueMicrotask'],
+  [String.prototype, 'toLowerCase'], [String.prototype, 'slice'], [Array.prototype, 'push'], [Array.prototype, Symbol.iterator],
+];
+const define = Object.defineProperty, reflectApply = Reflect.apply, SavedPromise = Promise;
+const originals = REPLACED.map(([target, key]) => Object.getOwnPropertyDescriptor(target, key));
+const broken = function () { throw new TypeError('replaced by the page'); };
+const replace = () => {
+  for (let i = 0; i < REPLACED.length; i++) define(REPLACED[i][0], REPLACED[i][1], { value: broken, writable: true, configurable: true });
+  window.dispatchEvent = () => false;
+  Object.prototype.toJSON = function () { return 'hijacked'; };
+};
+const restore = () => {
+  delete Object.prototype.toJSON;
+  delete window.dispatchEvent;
+  for (let i = 0; i < REPLACED.length; i++) define(REPLACED[i][0], REPLACED[i][1], originals[i]);
+};
+
+const seen = [];
+ethereum.on('accountsChanged', () => { seen[seen.length] = 'accountsChanged'; });
+addEventListener('eip6963:announceProvider', (e) => { seen[seen.length] = 'announce:' + e.detail.info.rdns; });
+const requestProvider = new Event('eip6963:requestProvider'), dispatch = EventTarget.prototype.dispatchEvent;
+const ask = (method, params) => ethereum.request({ method, params });
+const refused = async (promise) => { try { await promise; return 'answered'; } catch (e) { return e.code; } };
+(async () => {
+  const out = {};
+  replace();
+  try {
+    out.accounts = await ask('eth_requestAccounts', []);
+    out.chain = await ask('eth_chainId', []);
+    out.hexSignature = await ask('personal_sign', ['0x68656c6c6f', out.accounts[0]]);
+    out.textSignature = await ask('personal_sign', [out.accounts[0], 'hello']);
+    out.send = await refused(ask('eth_sendTransaction', [{ to: out.accounts[0], value: '0x1' }]));
+    out.sendAsync = await new SavedPromise((resolve) => {
+      ethereum.sendAsync({ id: 1, method: 'eth_accounts', params: [] }, (error, response) => resolve(response.result));
+    });
+    out.solana = (await solana.connect()).publicKey.toBase58();
+    reflectApply(dispatch, window, [requestProvider]);
+  } catch (e) {
+    out.error = String(e);
+  } finally {
+    restore();
+  }
+  out.seen = seen;
+  try {
+    out.recovered = [
+      ethers.verifyMessage(ethers.getBytes('0x68656c6c6f'), out.hexSignature),
+      ethers.verifyMessage('hello', out.textSignature),
+    ].map((a) => a.toLowerCase());
+  } catch (e) {
+    out.recovered = String(e);
+  }
+  document.getElementById('out').textContent = JSON.stringify(out);
+})();
+</script>
+</body></html>

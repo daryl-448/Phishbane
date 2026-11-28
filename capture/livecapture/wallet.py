@@ -1,14 +1,17 @@
-"""The crawler's stub wallet (protocol version 2): a fresh key per capture, and the synthetic secrets the crawler
-types into wallet-secret fields. DESIGN.md "Crypto scams", "Crawler", is the spec."""
+"""The crawler's stub wallet (protocol version 2): a fresh key per capture, the script that installs it, and the
+synthetic secrets the crawler types into wallet-secret fields. DESIGN.md "Crypto scams", "Crawler", is the spec."""
 
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import secrets
 from dataclasses import dataclass
 from pathlib import Path
 
+STUB = (Path(__file__).resolve().parent.parent / "wallet_stub.js").read_text()
+PLACEHOLDER = "__WALLET_CONFIG__"
 WORDS = Path(__file__).with_name("bip39-english.txt").read_text().split()
 _INDEX = {w: i for i, w in enumerate(WORDS)}
 
@@ -45,6 +48,11 @@ class Wallet:
 def new_wallet() -> Wallet:
     key = f"{secrets.randbelow(N - 1) + 1:064x}"
     return Wallet(key, evm_address(key), _base58(secrets.token_bytes(32)))
+
+
+def stub_script(wallet: Wallet, *, fake_holdings: bool) -> str:
+    config = {"key": wallet.key, "evm": wallet.evm, "solana": wallet.solana, "fake_holdings": fake_holdings}
+    return STUB.replace(PLACEHOLDER, json.dumps(config))
 
 
 def _rotl(v: int, n: int) -> int:

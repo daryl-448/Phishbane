@@ -1,0 +1,9 @@
+<!doctype html>
+<html><head><title>Frames</title></head>
+<body>
+<pre id="out"></pre>
+<iframe src="/stub_child.html" width="400" height="200"></iframe>
+<script>
+ethereum.request({ method: 'eth_requestAccounts' }).then((a) => { document.getElementById('out').textContent = JSON.stringify(a); });
+</script>
+</body></html>

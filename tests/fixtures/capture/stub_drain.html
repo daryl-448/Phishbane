@@ -1,0 +1,30 @@
+<!doctype html>
+<html><head><title>Claim</title><script src="/vendor/ethers-6.13.5.umd.min.js"></script></head>
+<body>
+<pre id="out"></pre>
+<script>
+// A drainer's two requests, built as an ethers v6 kit builds them: an unlimited ERC-20 approve and an EIP-2612 permit.
+const TOKEN = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48';
+const SPENDER = '0x000000000000000000000000000000000000dEaD';
+const PERMIT = [
+  { name: 'owner', type: 'address' }, { name: 'spender', type: 'address' }, { name: 'value', type: 'uint256' },
+  { name: 'nonce', type: 'uint256' }, { name: 'deadline', type: 'uint256' },
+];
+const refusal = (e) => ({ code: e.code, action: e.action, reason: e.reason });
+(async () => {
+  const out = {};
+  try {
+    const signer = await new ethers.BrowserProvider(window.ethereum).getSigner();
+    out.address = await signer.getAddress();
+    const token = new ethers.Contract(TOKEN, ['function approve(address spender, uint256 amount) returns (bool)'], signer);
+    try { await token.approve(SPENDER, ethers.MaxUint256); out.approve = 'sent'; } catch (e) { out.approve = refusal(e); }
+    const domain = { name: 'USD Coin', version: '2', chainId: 1, verifyingContract: TOKEN };
+    const value = { owner: out.address, spender: SPENDER, value: ethers.MaxUint256, nonce: 0, deadline: 1900000000 };
+    try { await signer.signTypedData(domain, { Permit: PERMIT }, value); out.permit = 'signed'; } catch (e) { out.permit = refusal(e); }
+  } catch (e) {
+    out.error = String(e);
+  }
+  document.getElementById('out').textContent = JSON.stringify(out);
+})();
+</script>
+</body></html>

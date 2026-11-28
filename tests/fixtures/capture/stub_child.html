@@ -1,0 +1,8 @@
+<!doctype html>
+<html><head><title>Child</title></head>
+<body>
+<pre id="out"></pre>
+<script>
+ethereum.request({ method: 'eth_requestAccounts' }).then((a) => { document.getElementById('out').textContent = JSON.stringify(a); });
+</script>
+</body></html>

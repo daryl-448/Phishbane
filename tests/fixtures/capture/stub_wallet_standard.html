@@ -1,0 +1,64 @@
+<!doctype html>
+<html><head><title>Wallet Standard</title></head>
+<body>
+<pre id="out"></pre>
+<script>
+// The getWallets protocol of @wallet-standard/app, written inline.
+function getWallets() {
+  const registered = new Set(), listeners = { register: [] };
+  const register = (...wallets) => {
+    wallets = wallets.filter((w) => !registered.has(w));
+    wallets.forEach((w) => registered.add(w));
+    listeners.register.forEach((fn) => fn(...wallets));
+    return () => wallets.forEach((w) => registered.delete(w));
+  };
+  const api = Object.freeze({ register });
+  class AppReadyEvent extends Event {
+    #detail;
+    get detail() { return this.#detail; }
+    get type() { return 'wallet-standard:app-ready'; }
+    constructor(api) {
+      super('wallet-standard:app-ready', { bubbles: false, cancelable: false, composed: false });
+      this.#detail = api;
+    }
+  }
+  window.addEventListener('wallet-standard:register-wallet', ({ detail: callback }) => callback(api));
+  window.dispatchEvent(new AppReadyEvent(api));
+  return Object.freeze({
+    register,
+    get: () => [...registered],
+    on: (event, fn) => { listeners[event].push(fn); return () => { listeners[event] = listeners[event].filter((f) => f !== fn); }; },
+  });
+}
+
+const code = async (promise) => { try { await promise; return 'answered'; } catch (e) { return e.code; } };
+const use = async (wallet) => {
+  const f = wallet.features;
+  const changes = [];
+  f['standard:events'].on('change', ({ accounts }) => changes.push(accounts.map((a) => a.address)));
+  const out = {
+    phantoms: wallets.get().filter((w) => w.name === 'Phantom').length,
+    version: wallet.version,
+    chains: wallet.chains,
+    features: Object.keys(f).sort(),
+    before: wallet.accounts.length,
+    silent: await code(f['standard:connect'].connect({ silent: true })),
+  };
+  const { accounts } = await f['standard:connect'].connect();
+  out.connected = accounts.map((a) => a.address);
+  out.publicKey = Array.from(accounts[0].publicKey);
+  out.accounts = wallet.accounts.map((a) => a.address);
+  const input = { account: accounts[0], chain: 'solana:mainnet', transaction: new Uint8Array(64) };
+  out.signTransaction = await code(f['solana:signTransaction'].signTransaction(input));
+  out.signAndSendTransaction = await code(f['solana:signAndSendTransaction'].signAndSendTransaction(input));
+  out.signMessage = await code(f['solana:signMessage'].signMessage({ account: accounts[0], message: new Uint8Array(8) }));
+  out.signIn = await code(f['solana:signIn'].signIn({}));
+  out.changes = changes;
+  document.getElementById('out').textContent = JSON.stringify(out);
+};
+const wallets = getWallets();
+const phantom = () => wallets.get().find((w) => w.name === 'Phantom');
+if (phantom()) use(phantom());
+else { const off = wallets.on('register', () => { if (phantom()) { off(); use(phantom()); } }); }
+</script>
+</body></html>
