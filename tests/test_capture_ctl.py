@@ -133,7 +133,8 @@ def test_u4_deploy_refuses_before_its_time_and_runs_after_it(ctl):
     ssh = [c["argv"] for c in calls if c["cmd"] == "ssh"]
     assert ssh[-1] == [U4, "bash", "/opt/anti-phish/capture/deploy/setup.sh", "u4"]
     assert [U4, "test", "-f", "/srv/capture/feeds/tranco/GQ9JK.csv"] in ssh
-    assert not any("secrets" in " ".join(argv) for argv in ssh)
+    # A key that an earlier target left on the host is gone before setup.sh restarts the crawler.
+    assert [argv for argv in ssh if "secrets" in " ".join(argv)] == [ssh[-2]] == [[U4, "rm", "-f", "/etc/livecapture/secrets.env"]]
 
 
 def test_u4_once_refuses_before_its_time_and_runs_after_it(ctl):
@@ -198,6 +199,7 @@ def test_the_pilot_deploy_sends_the_key_on_stdin_only(ctl):
     call = calls[secret[0]]
     assert (call["cmd"], call["argv"][0], call["stdin"]) == ("ssh", PILOT, f"CHAIN_PATROL_API={KEY}\n")
     assert "/etc/livecapture/secrets.env" in call["argv"][-1]
+    assert not any("rm" in argv for argv in (c["argv"] for c in calls if c["cmd"] == "ssh"))
     assert not any(KEY in json.dumps([c["argv"], c["env"]]) for c in calls) and KEY not in out.stdout + out.stderr
     ssh = [c["argv"] for c in calls if c["cmd"] == "ssh"]
     assert ssh[-1] == [PILOT, "bash", "/opt/anti-phish/capture/deploy/setup.sh", "c5-pilot"] and secret[0] < len(calls) - 1

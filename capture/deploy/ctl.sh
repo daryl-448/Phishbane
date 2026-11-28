@@ -63,6 +63,8 @@ deploy)
 		# printf is a builtin and the key goes through ssh's stdin, so it is on no command line here or on the droplet.
 		printf 'CHAIN_PATROL_API=%s\n' "$key" |
 			ssh "$HOST" 'umask 077 && install -d -m 700 /etc/livecapture && cat >/etc/livecapture/secrets.env && chmod 600 /etc/livecapture/secrets.env'
+	else
+		ssh "$HOST" rm -f /etc/livecapture/secrets.env
 	fi
 	ssh "$HOST" bash /opt/anti-phish/capture/deploy/setup.sh "$target"
 	;;
