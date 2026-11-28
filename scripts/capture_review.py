@@ -30,6 +30,8 @@ from pathlib import Path
 
 from selectolax.lexbor import LexborHTMLParser
 
+from antiphish.views import reg_domain, url_host
+
 # What the crawler types (capture/livecapture/crawl.py), and the marker it writes in place of a typed value.
 SYNTHETIC = re.compile(r"[a-z]{10}@example\.com|4111111111111111|\[typed\]")
 # Page events whose fields come from instrument.js alone. doc_start and submit carry URLs that the page controls.
@@ -219,10 +221,11 @@ REACH_METHODS = frozenset({
 })
 
 
-def reaches(rec: dict) -> bool:
-    """A page can write an event of any shape, so each field is read as optional and the method must be a name."""
-    return any(e.get("src") == "page" and e.get("type") == "wallet_request" and isinstance(e.get("method"), str)
-               and e["method"] in REACH_METHODS for e in rec["events"])
+def reach_methods(rec: dict) -> list[str]:
+    """The transaction and typed-data methods that the page asked the wallet for, once each. A page can write an event
+    of any shape, so each field is read as optional and the method must be a name."""
+    return sorted({e["method"] for e in rec["events"] if e.get("src") == "page" and e.get("type") == "wallet_request"
+                   and isinstance(e.get("method"), str) and e["method"] in REACH_METHODS})
 
 
 PILOT_MS = 24 * 3_600_000
@@ -235,15 +238,23 @@ def holdings(root: Path) -> dict:
     reach and its Wilson interval. Every capture counts whatever its outcome, because the crawler sets `loaded` only
     at the end of its steps, so a drainer that times out during the claim step would otherwise drop out. For phish,
     fake - empty with Newcombe's interval, and the pick: fake when the interval is above zero, empty when it is below,
-    and split otherwise."""
+    and split otherwise. `reaching` lists each phish capture that reaches, by registered domain, so that one kit on
+    many domains shows."""
     start = first_start(root)
     tally = {label: {arm: {"outcomes": Counter(), "reached": 0} for arm in ("empty", "fake")}
              for label in ("phish", "benign")}
+    reaching = []
     for p in [] if start is None else capture_paths(root, start, start + PILOT_MS):
         rec = read(p)
-        c = tally[rec["task"]["label"]]["fake" if rec["crawler"]["wallet"]["fake_holdings"] else "empty"]
+        label, arm = rec["task"]["label"], "fake" if rec["crawler"]["wallet"]["fake_holdings"] else "empty"
+        c = tally[label][arm]
         c["outcomes"][rec["outcome"]] += 1
-        c["reached"] += reaches(rec)
+        if methods := reach_methods(rec):
+            c["reached"] += 1
+            if label == "phish":
+                url = rec["task"]["url"]
+                reaching.append({"url": url, "domain": reg_domain(url_host(url)), "arm": arm, "outcome": rec["outcome"],
+                                 "methods": methods})
 
     def arm_report(c: dict) -> dict:
         n = c["outcomes"].total()
@@ -255,6 +266,7 @@ def holdings(root: Path) -> dict:
         "arms": {label: {arm: arm_report(c) for arm, c in arms.items()} for label, arms in tally.items()},
         "phish_fake_minus_empty": None,
         "pick": "split",
+        "reaching": sorted(reaching, key=lambda r: (r["domain"], r["url"])),
     }
     fake, empty = report["arms"]["phish"]["fake"], report["arms"]["phish"]["empty"]
     if fake["captures"] and empty["captures"]:

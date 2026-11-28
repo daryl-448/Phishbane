@@ -216,3 +216,25 @@ def test_holdings_pass_over_page_events_a_page_could_forge_without_a_type_a_sour
                       page(5, "wallet_request", method=["eth_sendTransaction"])]
     write(tmp_path, rec)
     assert cr.holdings(tmp_path)["arms"]["phish"]["fake"]["reached"] == 0
+
+
+def test_holdings_lists_each_reaching_phish_capture_by_registered_domain(tmp_path):
+    def phish(task_id, url, fake, methods, outcome="loaded"):
+        rec = wallet_record(task_id, "phish", fake, methods, outcome)
+        rec["task"]["url"] = url
+        write(tmp_path, rec)
+
+    phish("p1", "https://www.kit-two.co.uk/", False, ["wallet_sendCalls"])
+    phish("p2", "https://app.kit-two.co.uk/claim", True,
+          ["eth_requestAccounts", "eth_signTypedData_v4", "eth_sendTransaction", "eth_signTypedData_v4"])
+    phish("p3", "https://kit-one.xyz/", False, ["solana:signTransaction"], outcome="timeout")
+    phish("p4", "https://quiet.xyz/", True, ["eth_accounts", "personal_sign"])
+    write(tmp_path, wallet_record("b1", "benign", True, ["eth_sendTransaction"]))
+    assert cr.holdings(tmp_path)["reaching"] == [
+        {"url": "https://kit-one.xyz/", "domain": "kit-one.xyz", "arm": "empty", "outcome": "timeout",
+         "methods": ["solana:signTransaction"]},
+        {"url": "https://app.kit-two.co.uk/claim", "domain": "kit-two.co.uk", "arm": "fake", "outcome": "loaded",
+         "methods": ["eth_sendTransaction", "eth_signTypedData_v4"]},
+        {"url": "https://www.kit-two.co.uk/", "domain": "kit-two.co.uk", "arm": "empty", "outcome": "loaded",
+         "methods": ["wallet_sendCalls"]},
+    ]
