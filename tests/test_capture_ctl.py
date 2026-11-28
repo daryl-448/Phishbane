@@ -1,6 +1,7 @@
 """capture/deploy: each target file, and ctl.sh run in a copy of the deploy folder with shims for ssh, rsync, and the
 clock. No host is contacted."""
 
+import gzip
 import json
 import os
 import shutil
@@ -29,6 +30,9 @@ SHIM = """#!{python}
 import json, os, sys
 with open(os.environ["SHIM_LOG"], "a") as f:
     f.write(json.dumps({{"cmd": {name!r}, "argv": sys.argv[1:], "stdin": sys.stdin.read(), "env": dict(os.environ)}}) + "\\n")
+# SHIM_NO_FILES plays a droplet that holds none of the files ctl.sh asks about.
+if os.environ.get("SHIM_NO_FILES") and sys.argv[2:4] == ["test", "-f"]:
+    sys.exit(1)
 """
 DATE = """#!{python}
 import os, sys
@@ -197,8 +201,32 @@ def test_the_pilot_deploy_sends_the_key_on_stdin_only(ctl):
     assert not any(KEY in json.dumps([c["argv"], c["env"]]) for c in calls) and KEY not in out.stdout + out.stderr
     ssh = [c["argv"] for c in calls if c["cmd"] == "ssh"]
     assert ssh[-1] == [PILOT, "bash", "/opt/anti-phish/capture/deploy/setup.sh", "c5-pilot"] and secret[0] < len(calls) - 1
-    assert [PILOT, "test", "-f", "/srv/capture/pilot/feeds/tranco/GQ9JK.csv"] in ssh
     assert [c["argv"][-1] for c in calls if c["cmd"] == "rsync"] == [f"{PILOT}:/opt/anti-phish/capture/"]
+
+
+def test_a_deploy_uploads_the_tranco_list_only_to_a_target_that_reads_it(ctl):
+    (ctl.root / ".env").write_text(f"CHAIN_PATROL_API={KEY}\n")
+    no_files = {"SHIM_NO_FILES": "1"}
+    uploads = lambda calls: [c for c in calls if "GQ9JK" in " ".join(c["argv"])]
+    # The fixture's repo holds no Tranco archive, and c5-pilot reads no Tranco list.
+    out, calls = ctl.run("c5-pilot", "deploy", env=no_files)
+    assert out.returncode == 0, out.stderr
+    assert uploads(calls) == [] and calls[-1]["argv"][-1] == "c5-pilot"
+
+    archive = ctl.root / "data" / "brands" / "raw" / "tranco-5eb0b33de1e2.gz"
+    archive.parent.mkdir(parents=True)
+    archive.write_bytes(gzip.compress(b"1,a.test\n2,b.test\n"))
+    out, calls = ctl.run("c5-pilot", "deploy", env=no_files)
+    assert out.returncode == 0 and uploads(calls) == []
+
+    out, calls = ctl.run("u4", "deploy", now="2026-12-05T08:41:29Z", env=no_files)
+    assert out.returncode == 0, out.stderr
+    assert [(c["argv"], c["stdin"]) for c in uploads(calls)] == [
+        ([U4, "test", "-f", "/srv/capture/feeds/tranco/GQ9JK.csv"], ""),
+        ([U4, "cat >/opt/anti-phish/capture/deploy/tranco-GQ9JK.csv"], "1,a.test\n2,b.test\n"),
+    ]
+    out, calls = ctl.run("u4", "deploy", now="2026-12-05T08:41:29Z")
+    assert out.returncode == 0 and [c["argv"][1:] for c in uploads(calls)] == [["test", "-f", "/srv/capture/feeds/tranco/GQ9JK.csv"]]
 
 
 @pytest.mark.parametrize("env_file", [None, "OTHER=1\n", "CHAIN_PATROL_API=\n"])

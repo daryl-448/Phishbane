@@ -54,7 +54,9 @@ deploy)
 	ssh "$HOST" install -d /opt/anti-phish/capture
 	rsync -a --delete --exclude .venv --exclude __pycache__ --exclude .pytest_cache \
 		"$ROOT/capture/" "$HOST:/opt/anti-phish/capture/"
-	if ! ssh "$HOST" test -f "$DATA/feeds/tranco/GQ9JK.csv"; then
+	benign=
+	[[ $LIVECAPTURE_ARGS =~ --benign[=[:space:]]+([^[:space:]]*) ]] && benign=${BASH_REMATCH[1]}
+	if [[ ,$benign, == *,tranco,* ]] && ! ssh "$HOST" test -f "$DATA/feeds/tranco/GQ9JK.csv"; then
 		gzip -dc "$TRANCO" | ssh "$HOST" 'cat >/opt/anti-phish/capture/deploy/tranco-GQ9JK.csv'
 	fi
 	if [ -n "$key" ]; then
