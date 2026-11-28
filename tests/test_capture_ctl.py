@@ -191,14 +191,14 @@ def test_the_pilot_pulls_from_its_host_into_its_own_folder(ctl):
 
 
 def test_the_pilot_deploy_sends_the_key_on_stdin_only(ctl):
-    (ctl.root / ".env").write_text(f'OTHER=1\nCHAIN_PATROL_API="{KEY}"\n')
+    (ctl.root / ".env").write_text(f'OTHER=1\nCHAIN_PATROL_API= "{KEY}"\t\r\n')
     out, calls = ctl.run("c5-pilot", "deploy")
     assert out.returncode == 0, out.stderr
     secret = [i for i, c in enumerate(calls) if KEY in c["stdin"]]
     assert len(secret) == 1
     call = calls[secret[0]]
     assert (call["cmd"], call["argv"][0], call["stdin"]) == ("ssh", PILOT, f"CHAIN_PATROL_API={KEY}\n")
-    assert "/etc/livecapture/secrets.env" in call["argv"][-1]
+    assert all(part in call["argv"][-1] for part in ("umask 077", "/etc/livecapture/secrets.env", "chmod 600"))
     assert not any("rm" in argv for argv in (c["argv"] for c in calls if c["cmd"] == "ssh"))
     assert not any(KEY in json.dumps([c["argv"], c["env"]]) for c in calls) and KEY not in out.stdout + out.stderr
     ssh = [c["argv"] for c in calls if c["cmd"] == "ssh"]
@@ -231,7 +231,7 @@ def test_a_deploy_uploads_the_tranco_list_only_to_a_target_that_reads_it(ctl):
     assert out.returncode == 0 and [c["argv"][1:] for c in uploads(calls)] == [["test", "-f", "/srv/capture/feeds/tranco/GQ9JK.csv"]]
 
 
-@pytest.mark.parametrize("env_file", [None, "OTHER=1\n", "CHAIN_PATROL_API=\n"])
+@pytest.mark.parametrize("env_file", [None, "OTHER=1\n", "CHAIN_PATROL_API=\n", 'CHAIN_PATROL_API= " \t"\r\n'])
 def test_a_pilot_deploy_without_the_key_copies_nothing(ctl, env_file):
     if env_file is not None:
         (ctl.root / ".env").write_text(env_file)
