@@ -260,3 +260,90 @@ def test_fetch_gets_or_posts_with_its_user_agent(echo_server):
     posted = json.loads(fetch(f"{echo_server}/api", data=b'{"a": 1}', headers={"X-API-KEY": "fake-key"}))
     assert (posted["method"], posted["body"], posted["headers"]["x-api-key"]) == ("POST", '{"a": 1}', "fake-key")
     assert posted["headers"]["user-agent"] == "livecapture/0.1"
+
+
+CHAINPATROL_NOW = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
+
+
+def chainpatrol_asset(id, type, content, blocked_at, **fields):
+    return {"id": id, "content": content, "type": type, "status": "BLOCKED", "watchStatus": "ENABLED",
+            "livenessStatus": "ALIVE", "blockedAt": blocked_at, "updatedAt": "2026-11-28T06:36:53.888Z", **fields}
+
+
+def test_chainpatrol_download_sweeps_both_types_page_by_page_and_keeps_two_days_of_blocks():
+    pages = {
+        ("URL", None): ([
+            chainpatrol_asset(1, "URL", "sample-48.test", "2026-11-28T11:59:00.000Z"),
+            chainpatrol_asset(2, "URL", "old.test", "2023-11-01T21:34:16.696Z", livenessStatus="DEAD"),
+        ], "53876"),
+        ("URL", "53876"): ([
+            chainpatrol_asset(3, "URL", "edge.test", "2026-11-26T12:00:00.000Z"),
+            chainpatrol_asset(4, "URL", "late.test", "2026-11-26T11:59:59.999Z"),
+        ], None),
+        ("PAGE", None): ([chainpatrol_asset(5, "PAGE", "sites.google.com/view/x/home", "2026-11-27T00:00:00.000Z")], None),
+    }
+    asked, waits = [], []
+
+    def get(url, data=None, headers=None, timeout=30):
+        body = json.loads(data)
+        asked.append((url, body, headers))
+        assets, cursor = pages[(body["type"], body.get("next_page"))]
+        return json.dumps({"assets": assets, "next_page": cursor}).encode()
+
+    saved = PHISH_FEEDS["chainpatrol"].download(get, key="fake-key", now=CHAINPATROL_NOW, wait=waits.append)
+    window = {"status": "BLOCKED", "startDate": "2026-11-26", "endDate": "2026-11-28", "per_page": 1000}
+    assert [(url, body) for url, body, _ in asked] == [
+        ("https://app.chainpatrol.io/api/v2/asset/list", window | {"type": "URL"}),
+        ("https://app.chainpatrol.io/api/v2/asset/list", window | {"type": "URL", "next_page": "53876"}),
+        ("https://app.chainpatrol.io/api/v2/asset/list", window | {"type": "PAGE"}),
+    ]
+    assert all(headers["X-API-KEY"] == "fake-key" for _, _, headers in asked)
+    assert not any("fake-key" in url + json.dumps(body) for url, body, _ in asked)
+    assert waits == [0.25, 0.25]
+    assert "fake-key" not in saved.decode()
+    assert json.loads(saved) == [
+        {"id": 1, "type": "URL", "content": "sample-48.test", "blockedAt": "2026-11-28T11:59:00.000Z", "livenessStatus": "ALIVE"},
+        {"id": 3, "type": "URL", "content": "edge.test", "blockedAt": "2026-11-26T12:00:00.000Z", "livenessStatus": "ALIVE"},
+        {"id": 5, "type": "PAGE", "content": "sites.google.com/view/x/home", "blockedAt": "2026-11-27T00:00:00.000Z",
+         "livenessStatus": "ALIVE"},
+    ]
+
+
+def test_chainpatrol_dates_are_utc_days():
+    bodies = []
+
+    def get(url, data=None, headers=None, timeout=30):
+        bodies.append(json.loads(data))
+        return json.dumps({"assets": [], "next_page": None}).encode()
+
+    evening = datetime(2026, 11, 28, 23, 30, tzinfo=timezone(timedelta(hours=-5)))  # 04:30 UTC on 29 November
+    PHISH_FEEDS["chainpatrol"].download(get, key="fake-key", now=evening, wait=lambda s: None)
+    assert {(b["startDate"], b["endDate"]) for b in bodies} == {("2026-11-27", "2026-11-29")}
+
+
+def test_chainpatrol_download_stops_on_a_repeated_cursor():
+    def get(url, data=None, headers=None, timeout=30):
+        return json.dumps({"assets": [], "next_page": "7"}).encode()
+
+    with pytest.raises(ValueError):
+        PHISH_FEEDS["chainpatrol"].download(get, key="fake-key", now=CHAINPATROL_NOW, wait=lambda s: None)
+
+
+def test_chainpatrol_gives_each_site_and_page_once_without_listing_pages():
+    saved = json.dumps([
+        {"id": 1, "type": "URL", "content": "sample-48.test"},
+        {"id": 2, "type": "PAGE", "content": "hosted.example/view/sample/home"},
+        {"id": 3, "type": "PAGE", "content": "www.oklink.com/ethereum/address/0x00000000000000000000000000000000000000aa"},
+        {"id": 4, "type": "PAGE", "content": "eth.blockscout.com/address/0xaa"},
+        {"id": 5, "type": "PAGE", "content": "play.google.com/store/apps/details?id=com.fake.wallet"},
+        {"id": 6, "type": "PAGE", "content": "apps.apple.com/us/app/fake-wallet/id1"},
+        {"id": 7, "type": "PAGE", "content": "apkpure.net/fake-wallet/com.fake.wallet"},
+        {"id": 8, "type": "PAGE", "content": "docs.google.com/forms/d/e/x/viewform"},
+        {"id": 9, "type": "TWITTER", "content": "x.com/fake_support"},
+        {"id": 10, "type": "URL", "content": "sample-48.test"},
+    ])
+    assert PHISH_FEEDS["chainpatrol"].parse(saved) == [
+        "https://sample-48.test/", "https://hosted.example/view/sample/home",
+        "https://docs.google.com/forms/d/e/x/viewform",
+    ]
+    assert not PHISH_FEEDS["chainpatrol"].new_only and list(PHISH_FEEDS)[-1] == "chainpatrol"

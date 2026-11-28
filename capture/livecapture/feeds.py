@@ -16,7 +16,7 @@ import time
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit, urlunsplit
@@ -33,6 +33,16 @@ ESMA = "https://www.esma.europa.eu/sites/default/files/2024-12"
 DEFILLAMA_URL = "https://api.llama.fi/protocols"
 COINGECKO_URL = "https://api.coingecko.com/api/v3/exchanges?per_page=250&page={}"
 COINGECKO_WAIT_S = 5
+CHAINPATROL_URL = "https://app.chainpatrol.io/api/v2/asset/list"
+CHAINPATROL_WAIT_S = 0.25  # its docs allow 5 paginated requests per second
+CHAINPATROL_WINDOW = timedelta(hours=48)
+# Block explorers and app stores, by registered domain or by host. ChainPatrol blocks pages there, such as a scam
+# token's explorer page or a fake wallet's store page, but the page the crawler would load is not the scammer's.
+LISTING_SITES = frozenset({
+    "oklink.com", "blockscout.com", "etherscan.io", "bscscan.com", "polygonscan.com", "arbiscan.io", "basescan.org",
+    "solscan.io", "tronscan.org", "coinmarketcap.com", "coingecko.com", "apkmirror.com", "apkpure.com", "apkpure.net",
+    "apkbog.com", "uptodown.com", "appbrain.com", "play.google.com", "apps.apple.com",
+})
 
 # Bundled suffix snapshot, no network, private suffixes included (as in antiphish/views.py).
 _extract = tldextract.TLDExtract(suffix_list_urls=(), cache_dir=None, include_psl_private_domains=True)
@@ -125,6 +135,56 @@ def parse_ncasp(text: str) -> list[str]:
     return _sites([row.get("ae_website") for row in _csv_rows(text)])
 
 
+def parse_chainpatrol(text: str) -> list[str]:
+    """ChainPatrol's saved assets: the root of each URL asset, a host name, and each PAGE asset, a host and path, as
+    an https URL. Pages on block explorers and app stores are left out."""
+    assets = (a for a in json.loads(text) if a.get("type") in ("URL", "PAGE") and isinstance(a.get("content"), str))
+    urls = (site_url(a["content"]) for a in assets)
+    return list(dict.fromkeys(
+        u for u in urls if u and site(u) not in LISTING_SITES and urlsplit(u).hostname not in LISTING_SITES
+    ))
+
+
+def download_chainpatrol(
+    get: Callable[..., bytes], *, key: str, now: datetime | None = None, wait: Callable[[float], None] = time.sleep
+) -> bytes:
+    """The URL and PAGE assets that ChainPatrol blocked in the 48 h before now, as a JSON list of each one's id, type,
+    content, blockedAt, and livenessStatus. The API filters by the UTC day of updatedAt, which ChainPatrol bumps when
+    it checks an old block again, so the sweep asks for three days and keeps assets by blockedAt. The key goes only
+    in the X-API-KEY header."""
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    since = now - CHAINPATROL_WINDOW
+    window = {"status": "BLOCKED", "startDate": f"{now - timedelta(days=2):%Y-%m-%d}", "endDate": f"{now:%Y-%m-%d}",
+              "per_page": 1000}
+
+    def recent(asset: dict) -> bool:
+        try:
+            return since <= datetime.fromisoformat(asset["blockedAt"]) <= now
+        except (KeyError, TypeError, ValueError):
+            return False
+
+    assets, first = [], True
+    for kind in ("URL", "PAGE"):
+        cursor, seen = None, set()
+        while True:
+            if not first:
+                wait(CHAINPATROL_WAIT_S)
+            first = False
+            body = window | {"type": kind} | ({} if cursor is None else {"next_page": cursor})
+            page = json.loads(get(
+                CHAINPATROL_URL, data=json.dumps(body).encode(),
+                headers={"X-API-KEY": key, "Content-Type": "application/json"},
+            ))
+            assets += [{k: a.get(k) for k in ("id", "type", "content", "blockedAt", "livenessStatus")}
+                       for a in page["assets"] if recent(a)]
+            if (cursor := page.get("next_page")) is None:
+                break
+            if cursor in seen:  # a cursor that came back would loop forever and stall the capture loop
+                raise ValueError(f"ChainPatrol gave page {cursor} twice")
+            seen.add(cursor)
+    return json.dumps(assets).encode()
+
+
 @dataclass(frozen=True)
 class Feed:
     url: str
@@ -158,6 +218,9 @@ PHISH_FEEDS = {
         parse=parse_phishdestroy, poll_s=1800, new_only=True,
     ),
     "esma_ncasp": Feed(f"{ESMA}/NCASP.csv", parse=parse_ncasp, poll_s=7 * 86400),
+    # ChainPatrol's blocks, behind an API key that `livecapture run` binds into the download. Each poll lists the
+    # last 48 h of blocks, and the task table ignores a URL it has queued before.
+    "chainpatrol": Feed(CHAINPATROL_URL, parse=parse_chainpatrol, poll_s=1800, download=download_chainpatrol),
 }
 
 
