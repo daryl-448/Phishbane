@@ -144,6 +144,8 @@ CASPS = "\n".join([
     "BaFin,DE,Volksbank eG,X,DE,VB,,https://www.vb.de,",
     "CySEC,CY,eToro (Europe) Ltd,X,CY,eToro,,www.etoro.com ,https://www.etoro.com/trading \xa0",
     "AMF,FR,Coinhouse,X,FR,Coinhouse,,https://www.coinhouse.com/ | http://app.coinhouse.com/,",
+    "CNB,CZ,Anycoin,X,CZ,Anycoin,,www.anycoin.cz;  www.dase.com,",
+    'AFM,NL,Perpetuals,X,NL,Perpetuals,,"https://mtf.perpetuals.com/, http://eu.barriers.com/",',
 ])
 
 
@@ -151,7 +153,8 @@ def test_casps_drops_banks_and_trims_sites():
     homes = BENIGN_LISTS["esma_casps"].parse(CASPS)
     assert [h.url for h in homes] == [
         "https://www.bitpanda.com/", "https://www.etoro.com/", "https://www.etoro.com/trading",
-        "https://www.coinhouse.com/", "http://app.coinhouse.com/",
+        "https://www.coinhouse.com/", "http://app.coinhouse.com/", "https://www.anycoin.cz/", "https://www.dase.com/",
+        "https://mtf.perpetuals.com/", "http://eu.barriers.com/",
     ]
     assert all(h.rank is None for h in homes)
 
