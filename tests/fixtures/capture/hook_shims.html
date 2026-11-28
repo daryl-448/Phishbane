@@ -1,0 +1,76 @@
+<!doctype html>
+<html><head><title>Hook shims</title><script src="hook_evm.js"></script></head>
+<body>
+<pre id="out"></pre>
+<script>
+// Pages that reshape the provider they get. Each part has its own window.ethereum and its own account, because the
+// hook knows connected accounts realm-wide.
+const R1 = '0x' + '1a'.repeat(20), R2 = '0x' + '2b'.repeat(20), R3 = '0x' + '3c'.repeat(20), R4 = '0x' + '4d'.repeat(20);
+const tx = (p, to) => p.request({ method: 'eth_sendTransaction', params: [{ to, data: '0x' }] });
+
+finish(async () => {
+  const out = {};
+
+  // A page that clears every listener, then listens for the account the wallet announces before it answers.
+  let listeners = {};
+  window.ethereum = {
+    on(event, fn) { (listeners[event] = listeners[event] || []).push(fn); return this; },
+    removeAllListeners() { listeners = {}; return this; },
+    emit(event, arg) { (listeners[event] || []).forEach((fn) => fn(arg)); },
+    request({ method }) {
+      if (method === 'eth_requestAccounts') this.emit('accountsChanged', [R1]);
+      return Promise.resolve(method === 'eth_requestAccounts' ? [R1] : null);
+    },
+  };
+  const cleared = window.ethereum;
+  cleared.removeAllListeners();
+  let sent;
+  cleared.on('accountsChanged', (accounts) => { sent = tx(cleared, accounts[0]); });
+  await cleared.request({ method: 'eth_requestAccounts' });
+  await sent;
+  cleared.emit('chainChanged', '0xa');
+  await tx(cleared, OTHER);
+
+  // The account in eth_coinbase's answer, and in a permission's caveat.
+  window.ethereum = { request: ({ method }) => Promise.resolve(method === 'eth_coinbase' ? R2 : null) };
+  await tx(window.ethereum, await window.ethereum.request({ method: 'eth_coinbase' }));
+  const permission = { parentCapability: 'eth_accounts', caveats: [{ type: 'restrictReturnedAccounts', value: [R3] }] };
+  window.ethereum = { request: ({ method }) => Promise.resolve(method === 'wallet_getPermissions' ? [permission] : null) };
+  const [granted] = await window.ethereum.request({ method: 'wallet_getPermissions' });
+  await tx(window.ethereum, granted.caveats[0].value[0]);
+
+  // A batch answered in reverse order, as JSON-RPC allows.
+  window.ethereum = {
+    request: () => Promise.resolve(null),
+    sendAsync(payloads, callback) {
+      const answers = payloads.map((q) => ({ id: q.id, jsonrpc: '2.0', result: q.method === 'eth_accounts' ? [R4] : '0x89' }));
+      setTimeout(() => callback(null, answers.reverse()), 0);
+    },
+  };
+  const batched = window.ethereum;
+  await new Promise((resolve) => batched.sendAsync(
+    [{ id: 1, jsonrpc: '2.0', method: 'eth_accounts' }, { id: 2, jsonrpc: '2.0', method: 'eth_chainId' }], resolve));
+  await tx(batched, R4);
+
+  // A page that wraps request, and one that defines its own fixed helper.
+  window.ethereum = fixtureProvider();
+  const shimmed = window.ethereum;
+  const original = shimmed.request;
+  shimmed.request = function (args) { return original.call(this, args); };
+  await shimmed.request({ method: 'eth_chainId' });
+  const helper = function () { return 7; };
+  Object.defineProperty(shimmed, 'helper', { value: helper });
+  out.helper = [shimmed.helper === helper, shimmed.helper()];
+  window.phantom = {};
+  const solana = { isPhantom: true };
+  Object.defineProperty(window.phantom, 'solana', { value: solana });
+  out.solana = window.phantom.solana === solana;
+
+  // A provider that is frozen before the page gets it.
+  window.ethereum = Object.freeze(fixtureProvider());
+  const frozen = window.ethereum;
+  out.frozen = [frozen.constructor === Object, Object.isFrozen(frozen), await frozen.request({ method: 'eth_chainId' })];
+  return out;
+});
+</script>
+</body></html>

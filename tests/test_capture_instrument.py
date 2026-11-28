@@ -275,9 +275,11 @@ def test_wallet_standard_wallet_is_proxied_in_either_order(load, order):
     assert wallet_requests(events) == [
         ws | {"method": "standard:connect"},
         ws | {"method": "solana:signTransaction", "chain": "solana:devnet"},
+        ws | {"method": "solana:signMessage"},
     ]
     assert probes(events) == ["wallet_standard"]
     assert out["count"] == 1 and out["changes"] == 1 and out["signed"] == [1, 2, 3] and out["text"] == "[object Object]"
+    assert out["message"] == [9]
     assert out["accounts"] == ["FixtureAccount1111111111111111111111111111"]
     assert "this.#accounts = [" in out["source"]
 
@@ -307,6 +309,35 @@ def test_hook_keeps_provider_semantics_and_learns_accounts_and_chains_early(load
     assert out["announce"] == [{"window": True, "path": 1, "custom": True, "proxied": True, "isFixture": True}]
     page = json.dumps([e for e in s.events if e["src"] == "page"]).lower()
     assert "00000000219ab540356cbb839cbe05303d7705fa" not in page and "dafea492d9c6733ae3d56b7ed1adb60692c98bc5" not in page
+
+
+def test_hook_follows_pages_that_reshape_their_provider(load):
+    s = load("hook_shims.html")
+    out = page_out(s)
+    events = doc_events(s, "/hook_shims.html")
+    eth = {"surface": "ethereum"}
+    assert wallet_requests(events) == [
+        # removeAllListeners does not stop the hook from hearing the account and the chain.
+        eth | {"method": "eth_requestAccounts"},
+        eth | {"method": "eth_sendTransaction", "to": "self"},
+        eth | {"method": "eth_sendTransaction", "chain": "0xa", "to": OTHER},
+        # The accounts in eth_coinbase's answer and in a permission are connected accounts.
+        eth | {"method": "eth_coinbase"},
+        eth | {"method": "eth_sendTransaction", "to": "self"},
+        eth | {"method": "wallet_getPermissions"},
+        eth | {"method": "eth_sendTransaction", "to": "self"},
+        # A reversed batch answer is read by id.
+        eth | {"method": "eth_accounts"},
+        eth | {"method": "eth_chainId"},
+        eth | {"method": "eth_sendTransaction", "chain": "0x89", "to": "self"},
+        # A page's wrapper around request gives one request, not two.
+        eth | {"method": "eth_chainId"},
+        eth | {"method": "eth_chainId"},
+    ]
+    assert out["helper"] == [True, 7] and out["solana"] is True
+    assert out["frozen"] == [True, True, "0x89"]
+    page = json.dumps([e for e in s.events if e["src"] == "page"]).lower()
+    assert not any(c * 20 in page for c in ("1a", "2b", "3c", "4d"))
 
 
 def test_legacy_solana_calls_through_both_globals(load):

@@ -358,7 +358,7 @@
   // one wallet_request before it reaches the real provider (DESIGN.md "Live monitoring").
   const rGet = R.get, rSet = R.set, rHas = R.has, rOwnKeys = R.ownKeys, rGetDesc = R.getOwnPropertyDescriptor;
   const rDefine = R.defineProperty, rDelete = R.deleteProperty, rGetProto = R.getPrototypeOf, rSetProto = R.setPrototypeOf;
-  const rPreventExt = R.preventExtensions;
+  const rPreventExt = R.preventExtensions, rIsExt = R.isExtensible;
   const freeze = Object.freeze, isArray = Array.isArray, parse = JSON.parse, Big = BigInt, pThen = Promise.prototype.then;
   const eventType = getDesc(Event.prototype, 'type').get;
   const table = (o) => Object.assign(create(null), o);
@@ -413,7 +413,10 @@
   });
   const TX_METHODS = table({ eth_sendTransaction: 1, eth_signTransaction: 1 });
   const TYPED_METHODS = table({ eth_signTypedData: 1, eth_signTypedData_v1: 1, eth_signTypedData_v3: 1, eth_signTypedData_v4: 1 });
-  const LEARN_METHODS = table({ eth_accounts: 1, eth_requestAccounts: 1, eth_chainId: 1, wallet_switchEthereumChain: 1 });
+  const LEARN_METHODS = table({
+    eth_accounts: 1, eth_requestAccounts: 1, eth_coinbase: 1, wallet_getPermissions: 1, wallet_requestPermissions: 1,
+    eth_chainId: 1, wallet_switchEthereumChain: 1,
+  });
   const EVM_CALLS = table({ request: 1, enable: 1, send: 1, sendAsync: 1 });
   const SOLANA_CALLS = table({
     connect: 1, disconnect: 1, signTransaction: 1, signAllTransactions: 1, signAndSendTransaction: 1, signMessage: 1, request: 1,
@@ -484,9 +487,16 @@
   // Learns the accounts or the chain from the answer to request f. A JSON-RPC response carries the answer as `result`.
   const remember = (real, f, v) => {
     if (obj(v) && ('result' in v || 'error' in v)) { if (v.error) return; v = v.result; }
-    if (f.method === 'eth_chainId') { const c = hexChain(v); if (c) apply(wmSet, chains, [real, c]); }
-    else if (f.method === 'wallet_switchEthereumChain') { if (f.chain) apply(wmSet, chains, [real, f.chain]); }
-    else addAccounts(v);
+    const m = f.method;
+    if (m === 'eth_chainId') { const c = hexChain(v); if (c) apply(wmSet, chains, [real, c]); }
+    else if (m === 'wallet_switchEthereumChain') { if (f.chain) apply(wmSet, chains, [real, f.chain]); }
+    else if (m === 'eth_coinbase') addAccounts([v]);
+    else if (isArray(v) && (m === 'wallet_getPermissions' || m === 'wallet_requestPermissions')) {
+      for (let i = 0; i < v.length; i++) {
+        const cs = obj(v[i]) && isArray(v[i].caveats) ? v[i].caveats : [];
+        for (let j = 0; j < cs.length; j++) if (obj(cs[j]) && cs[j].type === 'restrictReturnedAccounts') addAccounts(cs[j].value);
+      }
+    } else addAccounts(v);
   };
   const learn = (real, f, v) => {
     try { apply(pThen, v, [guard((x) => remember(real, f, x)), noop]); return; } catch (e) {}
@@ -501,10 +511,23 @@
     for (let i = 0; i < payloads.length; i++) out[i] = obj(payloads[i]) ? [payloads[i].method, payloads[i].params] : [];
     return out;
   };
-  // Emits the wallet_request of each call, and returns the request whose answer teaches the accounts or the chain.
-  const record = (h, key, args) => {
+  // The response to payload i of a batch: the one with the payload's id, because a batch may answer in any order.
+  const responseTo = (payloads, responses, i) => {
+    const id = obj(payloads[i]) ? payloads[i].id : undefined;
+    if (id === undefined || id === null) return responses[i];
+    for (let j = 0; j < responses.length; j++) if (obj(responses[j]) && responses[j].id === id) return responses[j];
+    return undefined;
+  };
+  // Object.prototype's own functions, such as toString. Calling one on a Wallet Standard feature is no wallet call.
+  const objectFns = new WM(), OP = Object.prototype, opKeys = rOwnKeys(OP);
+  for (let i = 0; i < opKeys.length; i++) {
+    const d = getDesc(OP, opKeys[i]);
+    if (d && typeof d.value === 'function') apply(wmSet, objectFns, [d.value, 1]);
+  }
+  // Emits the wallet_request of each call of fn, and returns the request whose answer teaches the accounts or the chain.
+  const record = (h, key, args, fn) => {
     if (h.role === 'feature') {
-      if (!rGetDesc(h.real, key)) return null; // inherited, such as toString
+      if (apply(wmHas, objectFns, [fn])) return null;
       const f = walletRequest(h.surface, h.feature), input = args[0];
       if (obj(input) && typeof input.chain === 'string') f.chain = input.chain;
       emit(f);
@@ -527,8 +550,10 @@
     if (key !== 'request' && typeof a !== 'string' && typeof cb === 'function') {
       args[1] = function (err, res) {
         try {
-          const rs = isArray(a) ? res : [res];
-          for (let i = 0; !err && isArray(rs) && i < fs.length; i++) if (LEARN_METHODS[fs[i].method]) remember(h.real, fs[i], rs[i]);
+          const batch = isArray(a);
+          for (let i = 0; !err && (!batch || isArray(res)) && i < fs.length; i++) {
+            if (LEARN_METHODS[fs[i].method]) remember(h.real, fs[i], batch ? responseTo(a, res, i) : res);
+          }
         } catch (e) {}
         return apply(cb, this, arguments);
       };
@@ -539,9 +564,10 @@
 
   // A wallet announces accounts and chain changes to listeners before it answers the request that caused them. The hook
   // listens on the real provider before the page can listen through a proxy, so a page listener's request sees them.
+  // A page's removeAllListeners also removes the hook's listeners, so the hook listens again after it.
   const watched = new WM();
-  const watch = (real) => {
-    if (apply(wmHas, watched, [real])) return;
+  const watch = (real, again) => {
+    if (!again && apply(wmHas, watched, [real])) return;
     apply(wmSet, watched, [real, 1]);
     try {
       const subscribe = rGet(real, 'on', real);
@@ -554,6 +580,10 @@
   // Proxies. A provider may be frozen, so each proxy has a fresh shadow target and reads the real object with the real
   // object as receiver, which class getters and private fields need. One proxy per real object and role and surface.
   const proxies = new WM(), reals = new WM();
+  // Functions the page sets on a proxy are page code. The proxy hands them back unwrapped, so a page wrapper around a
+  // provider method records the call once, through the original method it wraps.
+  const pageFns = new WM();
+  const pageSets = (v) => { if (typeof v === 'function') apply(wmSet, pageFns, [v, 1]); };
   const childRole = (role, key) => {
     if (role === 'phantom') return key === 'solana' ? 'solana' : null;
     if (role === 'wallet') return key === 'features' ? 'features' : null;
@@ -576,9 +606,10 @@
       const w = new ProxyC(fn, {
         apply(t, self, args) {
           let learnAs = null;
-          try { learnAs = record(h, key, args); } catch (e) {}
+          try { learnAs = record(h, key, args, t); } catch (e) {}
           const r = apply(t, real, args);
           if (learnAs) learn(real, learnAs, r);
+          if (role === 'evm' && key === 'removeAllListeners') watch(real, true);
           return r === real ? p : r;
         },
       });
@@ -589,31 +620,36 @@
     const read = (key) => {
       const v = rGet(real, key, real);
       if (v === real) return p;
-      if (typeof v === 'function') return method(key, v);
+      if (typeof v === 'function') return key === 'constructor' || apply(wmHas, pageFns, [v]) ? v : method(key, v);
       if (role === 'evm' && key === 'selectedAddress') addAccounts([v]);
       const child = childRole(role, key);
       return child ? hookOf(v, child, surface, role === 'features' ? key : undefined) : v;
     };
-    // The proxy invariants require the shadow target to hold each property the page makes non-configurable, and every
-    // property once the page prevents extensions, so those are copied to it.
-    const pin = (t, key) => {
+    // The proxy invariants require the shadow target to hold each property that is non-configurable, and every
+    // property once the object is not extensible, so those are copied to it. A read of a property that is neither
+    // configurable nor writable must then return the copied value, and a value the page defines is copied as it is.
+    const pin = (t, key, asIs) => {
       const desc = rGetDesc(real, key);
-      if (desc && 'value' in desc) desc.value = read(key);
+      if (desc && 'value' in desc && !asIs) desc.value = read(key);
       return !desc || rDefine(t, key, desc);
     };
+    const fixed = (pinned) => pinned && 'value' in pinned && !pinned.configurable && !pinned.writable;
     const p = new ProxyC({}, {
-      get: (t, key) => read(key),
-      set: (t, key, v) => rSet(real, key, v, real),
+      get: (t, key) => { const pinned = rGetDesc(t, key); return fixed(pinned) ? pinned.value : read(key); },
+      set: (t, key, v) => { pageSets(v); return rSet(real, key, v, real); },
       has: (t, key) => rHas(real, key),
       deleteProperty: (t, key) => rDelete(real, key) && rDelete(t, key),
       defineProperty: (t, key, desc) => {
+        pageSets(desc.value);
         if (!rDefine(real, key, desc)) return false;
         const now = rGetDesc(real, key);
-        return (now && !now.configurable) || rGetDesc(t, key) ? pin(t, key) : true;
+        return (now && !now.configurable) || rGetDesc(t, key) ? pin(t, key, 'value' in desc) : true;
       },
       ownKeys: () => rOwnKeys(real),
       getOwnPropertyDescriptor: (t, key) => {
-        const desc = rGetDesc(real, key), pinned = rGetDesc(t, key);
+        const pinned = rGetDesc(t, key);
+        if (fixed(pinned)) return pinned;
+        const desc = rGetDesc(real, key);
         if (desc) { desc.configurable = pinned ? pinned.configurable : true; if ('value' in desc) desc.value = read(key); }
         return desc;
       },
@@ -629,6 +665,7 @@
     });
     mine[id] = p;
     apply(wmSet, reals, [p, real]);
+    if (!rIsExt(real)) rPreventExt(p); // a frozen provider looks frozen through its proxy
     if (role === 'evm') watch(real);
     return p;
   };
