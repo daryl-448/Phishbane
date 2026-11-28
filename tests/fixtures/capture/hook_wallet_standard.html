@@ -54,6 +54,7 @@ function register(...added) {
 class SignMessageFeature {
   get version() { return '1.0.0'; }
   async signMessage(...inputs) { return inputs.map((input) => ({ signedMessage: input.message, signature: new Uint8Array([9]) })); }
+  toString() { return 'signMessage feature'; }
 }
 
 // The wallet: a class with private fields and getters, as Solana wallets build theirs.
@@ -97,9 +98,11 @@ if (!walletFirst) registerWallet(new FixtureWallet());
   const signed = await wallet.features['solana:signTransaction'].signTransaction({
     account: wallet.accounts[0], transaction: new Uint8Array([1, 2, 3]), chain: 'solana:devnet',
   });
+  const own = String(wallet.features['solana:signMessage']); // the feature's own toString, also no wallet call
   const [message] = await wallet.features['solana:signMessage'].signMessage({ account: wallet.accounts[0], message: new Uint8Array([4]) });
   return {
     message: Array.from(message.signature),
+    own,
     count: mine.length,
     accounts: connected.accounts.map((a) => a.address),
     changes,

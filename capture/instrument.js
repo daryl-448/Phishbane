@@ -521,16 +521,12 @@
     for (let j = 0; j < responses.length; j++) if (obj(responses[j]) && responses[j].id === id) return responses[j];
     return undefined;
   };
-  // Object.prototype's own functions, such as toString. Calling one on a Wallet Standard feature is no wallet call.
-  const objectFns = new WM(), OP = Object.prototype, opKeys = rOwnKeys(OP);
-  for (let i = 0; i < opKeys.length; i++) {
-    const d = getDesc(OP, opKeys[i]);
-    if (d && typeof d.value === 'function') apply(wmSet, objectFns, [d.value, 1]);
-  }
-  // Emits the wallet_request of each call of fn, and returns the request whose answer teaches the accounts or the chain.
-  const record = (h, key, args, fn) => {
+  // Emits the wallet_request of each call, and returns the request whose answer teaches the accounts or the chain.
+  const record = (h, key, args) => {
     if (h.role === 'feature') {
-      if (apply(wmHas, objectFns, [fn])) return null;
+      // The Wallet Standard names a feature's method after the feature, as signTransaction for solana:signTransaction.
+      // Any other function a feature has, such as toString, is no wallet call.
+      if (key !== h.feature.slice(h.feature.lastIndexOf(':') + 1)) return null;
       const f = walletRequest(h.surface, h.feature), input = args[0];
       if (obj(input) && typeof input.chain === 'string') f.chain = input.chain;
       emit(f);
@@ -617,7 +613,7 @@
         apply(t, self, args) {
           const a0 = args[0], outer = obj(a0) && !apply(wmHas, inFlight, [a0]);
           let learnAs = null, r;
-          if (outer || !obj(a0)) try { learnAs = record(h, key, args, t); } catch (e) {}
+          if (outer || !obj(a0)) try { learnAs = record(h, key, args); } catch (e) {}
           if (outer) apply(wmSet, inFlight, [a0, 1]);
           try { r = apply(t, real, args); } finally { if (outer) apply(wmDelete, inFlight, [a0]); }
           if (learnAs) learn(real, learnAs, r);
@@ -659,9 +655,10 @@
       },
       ownKeys: () => rOwnKeys(real),
       getOwnPropertyDescriptor: (t, key) => {
+        const desc = rGetDesc(real, key);
+        if (desc && !desc.configurable && !rGetDesc(t, key)) pin(t, key); // so the proxy can report it as it is
         const pinned = rGetDesc(t, key);
         if (fixed(pinned)) return pinned;
-        const desc = rGetDesc(real, key);
         if (desc) { desc.configurable = pinned ? pinned.configurable : true; if ('value' in desc) desc.value = read(key); }
         return desc;
       },

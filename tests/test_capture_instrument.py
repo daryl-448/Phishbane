@@ -279,7 +279,7 @@ def test_wallet_standard_wallet_is_proxied_in_either_order(load, order):
     ]
     assert probes(events) == ["wallet_standard"]
     assert out["count"] == 1 and out["changes"] == 1 and out["signed"] == [1, 2, 3] and out["text"] == "[object Object]"
-    assert out["message"] == [9]
+    assert out["message"] == [9] and out["own"] == "signMessage feature"
     assert out["accounts"] == ["FixtureAccount1111111111111111111111111111"]
     assert "this.#accounts = [" in out["source"]
 
@@ -336,9 +336,10 @@ def test_hook_follows_pages_that_reshape_their_provider(load):
         *[eth | {"method": "eth_blockNumber"}] * 4,
         # A wallet's address and chain from before the page asked.
         eth | {"method": "eth_sendTransaction", "chain": "0x38", "to": "self"},
+        eth | {"method": "eth_gasPrice"},
         eth | {"method": "eth_chainId"},
     ]
-    assert out["helper"] == [True, 7] and out["solana"] is True
+    assert out["helper"] == [True, 7] and out["solana"] is True and out["locked"] is False
     assert out["frozen"] == [True, True, "0x89"]
     page = json.dumps([e for e in s.events if e["src"] == "page"]).lower()
     assert not any(c * 20 in page for c in ("1a", "2b", "3c", "4d", "5e"))

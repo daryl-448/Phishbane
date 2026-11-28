@@ -89,6 +89,13 @@ finish(async () => {
   handlers.connect({ chainId: '0x38' });
   await tx(preconnected, R5);
 
+  // A provider whose request cannot be redefined, which a page checks before it patches.
+  const locked = {};
+  Object.defineProperty(locked, 'request', { value: () => Promise.resolve(null), enumerable: true });
+  window.ethereum = locked;
+  out.locked = Object.getOwnPropertyDescriptor(window.ethereum, 'request').configurable;
+  await window.ethereum.request({ method: 'eth_gasPrice' });
+
   // A provider that is frozen before the page gets it.
   window.ethereum = Object.freeze(fixtureProvider());
   const frozen = window.ethereum;
