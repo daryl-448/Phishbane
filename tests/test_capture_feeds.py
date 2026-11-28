@@ -323,13 +323,14 @@ def test_chainpatrol_download_sweeps_both_types_page_by_page_and_keeps_two_days_
         return json.dumps({"assets": assets, "next_page": cursor}).encode()
 
     saved = PHISH_FEEDS["chainpatrol"].download(get, key="fake-key", now=CHAINPATROL_NOW, wait=waits.append)
-    window = {"status": "BLOCKED", "startDate": "2026-11-26", "endDate": "2026-11-28", "per_page": 1000}
+    # Two days by blockedAt, asked for with one more day on each side.
+    window = {"status": "BLOCKED", "startDate": "2026-11-25", "endDate": "2026-11-29", "per_page": 1000}
     assert [(url, body) for url, body, _ in asked] == [
         ("https://app.chainpatrol.io/api/v2/asset/list", window | {"type": "URL"}),
         ("https://app.chainpatrol.io/api/v2/asset/list", window | {"type": "URL", "next_page": "53876"}),
         ("https://app.chainpatrol.io/api/v2/asset/list", window | {"type": "PAGE"}),
     ]
-    assert all(headers["X-API-KEY"] == "fake-key" for _, _, headers in asked)
+    assert all(headers == {"X-API-KEY": "fake-key", "Content-Type": "application/json"} for _, _, headers in asked)
     assert not any("fake-key" in url + json.dumps(body) for url, body, _ in asked)
     assert waits == [0.25, 0.25]
     assert "fake-key" not in saved.decode()
@@ -350,7 +351,7 @@ def test_chainpatrol_dates_are_utc_days():
 
     evening = datetime(2026, 11, 28, 23, 30, tzinfo=timezone(timedelta(hours=-5)))
     PHISH_FEEDS["chainpatrol"].download(get, key="fake-key", now=evening, wait=lambda s: None)
-    assert {(b["startDate"], b["endDate"]) for b in bodies} == {("2026-11-27", "2026-11-29")}
+    assert {(b["startDate"], b["endDate"]) for b in bodies} == {("2026-11-26", "2026-11-30")}
 
 
 def test_chainpatrol_download_stops_on_a_repeated_cursor():
