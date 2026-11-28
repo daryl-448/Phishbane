@@ -3,6 +3,7 @@ import json
 import random
 from datetime import datetime, timedelta, timezone
 
+import pytest
 from livecapture.feeds import (
     BENIGN_LISTS, PHISH_FEEDS, Home, by_site, derive, download_coingecko, home_order, links_of, load_homes,
     parse_domains, parse_feed, parse_tranco, save_snapshot,
@@ -126,6 +127,8 @@ NCASP = "\n".join([
     "CONSOB,IT,Dobibo,,IT,Dobibo,https://sample-45.test|https://sample-46.test,No",
     'CONSOB,IT,"Fameex, Ltd",,IT,Fameex,https://sample-47.test/app |https://sample-45.test,No',
     "CONSOB,IT,Nameless,,IT,Nameless,,No",
+    "CONSOB,IT,Placeholder,,IT,Placeholder,N/A | - | None,No",
+    "CONSOB,IT,Short",
 ])
 
 
@@ -148,6 +151,7 @@ CASPS = "\n".join([
     "AMF,FR,Coinhouse,X,FR,Coinhouse,,https://www.coinhouse.com/ | http://app.coinhouse.com/,",
     "CNB,CZ,Anycoin,X,CZ,Anycoin,,www.anycoin.cz;  www.dase.com,",
     'AFM,NL,Perpetuals,X,NL,Perpetuals,,"https://mtf.perpetuals.com/, http://eu.barriers.com/",',
+    "AFM,NL,Short Ltd,X,NL,Short,,https://short.example",
 ])
 
 
@@ -156,7 +160,7 @@ def test_casps_drops_banks_and_trims_sites():
     assert [h.url for h in homes] == [
         "https://www.bitpanda.com/", "https://www.etoro.com/", "https://www.etoro.com/trading",
         "https://www.coinhouse.com/", "http://app.coinhouse.com/", "https://www.anycoin.cz/", "https://www.dase.com/",
-        "https://mtf.perpetuals.com/", "http://eu.barriers.com/",
+        "https://mtf.perpetuals.com/", "http://eu.barriers.com/", "https://short.example/",
     ]
     assert all(h.rank is None for h in homes)
 
@@ -165,12 +169,15 @@ def test_defillama_skips_blank_urls():
     protocols = json.dumps([
         {"name": "Binance CEX", "url": "https://www.binance.com"},
         {"name": "Lido", "url": "https://lido.fi/"},
+        {"name": "Comma", "url": "https://comma.example/a,b"},
         {"name": "Blank", "url": " "},
         {"name": "Empty", "url": ""},
         {"name": "Missing"},
         {"name": "Null", "url": None},
     ])
-    assert BENIGN_LISTS["defillama"].parse(protocols) == [Home("https://www.binance.com/"), Home("https://lido.fi/")]
+    assert BENIGN_LISTS["defillama"].parse(protocols) == [
+        Home("https://www.binance.com/"), Home("https://lido.fi/"), Home("https://comma.example/a,b"),
+    ]
 
 
 def test_coingecko_reads_pages_until_an_empty_one():
@@ -202,6 +209,17 @@ def test_a_benign_list_downloads_once_and_is_reused(tmp_path):
     assert load_homes(folder, BENIGN_LISTS["defillama"], get) == [Home("https://lido.fi/")]
     assert load_homes(folder, BENIGN_LISTS["defillama"], get) == [Home("https://lido.fi/")]
     assert calls == ["https://api.llama.fi/protocols"] and [p.name for p in folder.iterdir()] == ["protocols.json"]
+
+
+def test_a_download_without_homepages_is_not_kept(tmp_path):
+    bodies = [b"<html>Too many requests</html>", b"[]", json.dumps([{"url": "https://lido.fi/"}]).encode()]
+    folder = tmp_path / "feeds" / "defillama"
+    for _ in range(2):
+        with pytest.raises(ValueError):
+            load_homes(folder, BENIGN_LISTS["defillama"], lambda url, timeout=30: bodies.pop(0))
+        assert not (folder / "protocols.json").exists()
+    assert load_homes(folder, BENIGN_LISTS["defillama"], lambda url, timeout=30: bodies.pop(0)) == [Home("https://lido.fi/")]
+    assert (folder / "protocols.json").exists()
 
 
 def test_by_site_keeps_one_home_per_registered_domain_not_yet_held():

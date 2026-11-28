@@ -78,19 +78,20 @@ def _roots(domains: list[str]) -> list[str]:
 
 
 def site_url(value: str) -> str | None:
-    """A website as a register writes it, such as `sample-44.test`, as an http(s) URL: https when it has no scheme,
-    and path `/` when it has none."""
+    """A website as a register or a list writes it, such as `sample-44.test`, as an http(s) URL: https when it has
+    no scheme, and path `/` when it has none. A host without a dot, such as a register's `N/A`, is no website."""
     value = value.strip()
     url = web_url(value if "://" in value else f"https://{value}") if value else None
-    if url is None:
+    if url is None or "." not in (parts := urlsplit(url)).hostname:
         return None
-    parts = urlsplit(url)
     return urlunsplit(parts._replace(path=parts.path or "/"))
 
 
-def _sites(cells: list[str]) -> list[str]:
-    """Every website in the cells, which may hold several joined by `|`, `;`, or `,`, once each."""
-    return list(dict.fromkeys(u for cell in cells for value in re.split(r"[|;,]", cell) if (u := site_url(value))))
+def _sites(cells: list[str | None], split: bool = True) -> list[str]:
+    """Every website in the cells once. A register's cell may hold several joined by `|`, `;`, or `,`, so it is split
+    there; a list's URL is not."""
+    values = (v for cell in cells if cell for v in (re.split(r"[|;,]", cell) if split else [cell]))
+    return list(dict.fromkeys(u for v in values if (u := site_url(v))))
 
 
 def _csv_rows(text: str) -> list[dict[str, str]]:
@@ -109,7 +110,7 @@ def parse_phishdestroy(text: str) -> list[str]:
 
 def parse_ncasp(text: str) -> list[str]:
     """ESMA's register of non-compliant crypto-asset service providers: every site in `ae_website`."""
-    return _sites([row["ae_website"] for row in _csv_rows(text)])
+    return _sites([row.get("ae_website") for row in _csv_rows(text)])
 
 
 @dataclass(frozen=True)
@@ -191,19 +192,19 @@ def parse_tranco(text: str) -> list[Home]:
 
 def parse_defillama(text: str) -> list[Home]:
     """DefiLlama's `/protocols`: each protocol's `url`, which may be blank."""
-    return [Home(u) for u in _sites([p.get("url") or "" for p in json.loads(text)])]
+    return [Home(u) for u in _sites([p.get("url") for p in json.loads(text)], split=False)]
 
 
 def parse_coingecko(text: str) -> list[Home]:
     """A JSON list of CoinGecko exchanges: each one's `url`."""
-    return [Home(u) for u in _sites([e.get("url") or "" for e in json.loads(text)])]
+    return [Home(u) for u in _sites([e.get("url") for e in json.loads(text)], split=False)]
 
 
 def parse_casps(text: str) -> list[Home]:
     """ESMA's register of authorised crypto-asset service providers: `ae_website` and `ae_website_platform`, leaving
     out the banks by legal or commercial name."""
-    rows = [r for r in _csv_rows(text) if not _BANK.search(f"{r['ae_lei_name']} {r['ae_commercial_name']}")]
-    return [Home(u) for u in _sites([cell for r in rows for cell in (r["ae_website"], r["ae_website_platform"])])]
+    rows = [r for r in _csv_rows(text) if not _BANK.search(f"{r.get('ae_lei_name')} {r.get('ae_commercial_name')}")]
+    return [Home(u) for u in _sites([cell for r in rows for cell in (r.get("ae_website"), r.get("ae_website_platform"))])]
 
 
 def download_coingecko(get: Callable[..., bytes], wait: Callable[[float], None] = time.sleep) -> bytes:
@@ -245,12 +246,17 @@ BENIGN_LISTS = {
 
 
 def load_homes(folder: Path, blist: BenignList, get: Callable[..., bytes] = fetch) -> list[Home]:
-    """The list's homepages, downloading the list into the folder once when its file is missing."""
+    """The list's homepages, downloading the list into the folder once when its file is missing. A download that
+    gives no homepage, such as an error page served with status 200, is not kept, so the next load tries again."""
     path = folder / blist.file
-    if not path.exists():
-        folder.mkdir(parents=True, exist_ok=True)
-        atomic_write(path, blist.download(get))
-    return blist.parse(path.read_text(encoding="utf-8"))
+    if path.exists():
+        return blist.parse(path.read_text(encoding="utf-8"))
+    data = blist.download(get)
+    if not (homes := blist.parse(data.decode("utf-8"))):
+        raise ValueError(f"{blist.file} lists no homepage")
+    folder.mkdir(parents=True, exist_ok=True)
+    atomic_write(path, data)
+    return homes
 
 
 def by_site(homes: list[Home], held: set[str]) -> list[Home]:
