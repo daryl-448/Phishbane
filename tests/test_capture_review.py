@@ -244,13 +244,14 @@ def test_holdings_lists_each_reaching_phish_capture_by_registered_domain(tmp_pat
     phish("p3", "https://kit-one.xyz/", False, ["solana:signTransaction"], outcome="timeout")
     phish("p4", "https://quiet.xyz/", True, ["eth_accounts", "personal_sign"])
     write(tmp_path, wallet_record("b1", "benign", True, ["eth_sendTransaction"]))
+    no_fields = {"sources": ["openphish"], "to": [], "spender": [], "selector": [], "primary_type": [], "domain_name": []}
     assert cr.holdings(tmp_path)["reaching"] == [
         {"url": "https://kit-one.xyz/", "domain": "kit-one.xyz", "arm": "empty", "outcome": "timeout",
-         "methods": ["solana:signTransaction"]},
+         "methods": ["solana:signTransaction"]} | no_fields,
         {"url": "https://app.kit-two.co.uk/claim", "domain": "kit-two.co.uk", "arm": "fake", "outcome": "loaded",
-         "methods": ["eth_sendTransaction", "eth_signTypedData_v4"]},
+         "methods": ["eth_sendTransaction", "eth_signTypedData_v4"]} | no_fields,
         {"url": "https://www.kit-two.co.uk/", "domain": "kit-two.co.uk", "arm": "empty", "outcome": "loaded",
-         "methods": ["wallet_sendCalls"]},
+         "methods": ["wallet_sendCalls"]} | no_fields,
     ]
 
 
@@ -301,3 +302,103 @@ def test_holdings_count_the_captures_whose_stub_got_a_reaching_call_apart_from_t
                       ("benign", "empty"): (0, 0, 0), ("benign", "fake"): (1, 0, 1)}
     assert report["phish_fake_minus_empty"]["difference"] == -0.5
     assert [r["url"] for r in report["reaching"]] == ["https://both.test/"]
+
+
+def kit_record(task_id, fake, requests, url=None):
+    """A phish capture whose page made one wallet_request per dict of decoded fields, eth_sendTransaction unless the
+    dict names another method."""
+    rec = wallet_record(task_id, "phish", fake, [])
+    rec["events"] = [page(i + 1, "wallet_request", surface="window.ethereum", **({"method": "eth_sendTransaction"} | r))
+                     for i, r in enumerate(requests)]
+    if url:
+        rec["task"]["url"] = url
+    return rec
+
+
+DRAINER = "0x" + "d" * 40
+TOKEN = "0x" + "a0b8" * 10
+APPROVE = "0x095ea7b3"
+
+
+def by_address(report):
+    return {arm: report["arms"]["phish"][arm]["reached_by_address"] for arm in ("fake", "empty")}
+
+
+def test_holdings_reaching_rows_carry_sources_and_the_string_fields_of_reaching_requests(tmp_path):
+    rec = kit_record("p", True, [
+        {"to": TOKEN, "spender": DRAINER, "selector": APPROVE},
+        {"method": "eth_signTypedData_v4", "spender": DRAINER, "primary_type": "PermitSingle", "domain_name": "Permit2"},
+        {"method": "personal_sign", "to": "0xnot", "domain_name": "Not reaching"},
+        {"to": ["0xlist"], "spender": 5, "selector": None, "primary_type": {"a": 1}, "domain_name": ["Permit2"]},
+    ])
+    rec["task"]["sources"] = ["chainpatrol", "seal_domain"]
+    write(tmp_path, rec)
+    [row] = cr.holdings(tmp_path)["reaching"]
+    assert row == {"url": "https://p.test/", "domain": "p.test", "arm": "fake", "outcome": "loaded",
+                   "methods": ["eth_sendTransaction", "eth_signTypedData_v4"], "sources": ["chainpatrol", "seal_domain"],
+                   "to": [TOKEN], "spender": [DRAINER], "selector": [APPROVE], "primary_type": ["PermitSingle"],
+                   "domain_name": ["Permit2"]}
+
+
+@pytest.mark.parametrize("kit_arm, one_kit, groups, pick", [
+    ("fake", True, 1, "split"), ("fake", False, 15, "fake"), ("empty", True, 1, "split"), ("empty", False, 15, "empty"),
+])
+def test_holdings_count_one_kit_on_many_domains_once_and_pick_only_when_both_intervals_agree(
+    tmp_path, kit_arm, one_kit, groups, pick,
+):
+    for arm in ("fake", "empty"):
+        for i in range(30):
+            spender = DRAINER if one_kit else f"0x{i:040x}"
+            requests = [{"to": TOKEN, "spender": spender, "selector": APPROVE}] if arm == kit_arm and i < 15 else []
+            write(tmp_path, kit_record(f"{arm}{i}", arm == "fake", requests, url=f"https://kit{i}-{arm}.test/"))
+    report = cr.holdings(tmp_path)
+    kit = report["arms"]["phish"][kit_arm]
+    assert (kit["reached"], kit["reached_by_address"]) == (15, groups)
+    assert kit["wilson95_by_address"] == pytest.approx(cr.wilson(groups, 30))
+    # The capture-level interval alone would pick the kit's arm.
+    lower, upper = report["phish_fake_minus_empty"]["newcombe95"]
+    assert (lower > 0) if kit_arm == "fake" else (upper < 0)
+    by_kit = report["phish_fake_minus_empty_by_address"]
+    sign = 1 if kit_arm == "fake" else -1
+    assert by_kit["difference"] == pytest.approx(sign * groups / 30)
+    assert by_kit["newcombe95"] == pytest.approx(
+        cr.newcombe(groups, 30, 0, 30)[1:] if kit_arm == "fake" else cr.newcombe(0, 30, groups, 30)[1:])
+    assert report["pick"] == pick
+
+
+def test_holdings_key_a_capture_on_no_self_address_and_no_value_that_is_not_a_string(tmp_path):
+    write(tmp_path, kit_record("a", True, [{"to": "0xKit", "spender": "self"}]))
+    write(tmp_path, kit_record("b", True, [{"to": "0xKIT", "spender": ["0xother"]}]))
+    write(tmp_path, kit_record("c", True, [{"to": 5, "spender": {"x": DRAINER}}], url="https://c.xyz/"))
+    write(tmp_path, kit_record("d", True, [{"to": "self", "spender": "self"}], url="https://other.c.xyz/"))
+    # a and b share 0xkit. c and d name no address, so each keys on its domain, c.xyz.
+    assert by_address(cr.holdings(tmp_path)) == {"fake": 2, "empty": 0}
+
+
+def test_holdings_key_an_approve_on_its_spender_and_not_its_token(tmp_path):
+    other = "0x" + "e" * 40
+    write(tmp_path, kit_record("a", True, [{"to": TOKEN, "spender": DRAINER, "selector": APPROVE}]))
+    write(tmp_path, kit_record("b", True, [{"to": TOKEN, "spender": other, "selector": APPROVE}]))
+    write(tmp_path, kit_record("c", False, [{"to": TOKEN, "spender": DRAINER, "selector": APPROVE}]))
+    write(tmp_path, kit_record("d", False, [{"to": "0x" + "1" * 40, "spender": DRAINER.upper(), "selector": APPROVE}]))
+    assert by_address(cr.holdings(tmp_path)) == {"fake": 2, "empty": 1}
+
+
+def test_holdings_key_a_capture_whose_requests_name_no_address_on_its_registered_domain(tmp_path):
+    solana = [{"method": "solana:signTransaction"}]
+    write(tmp_path, kit_record("a", True, solana, url="https://a.kit.xyz/"))
+    write(tmp_path, kit_record("b", True, [{"method": "eth_signTypedData_v4", "primary_type": "OrderComponents"}],
+                               url="https://www.kit.xyz/claim"))
+    write(tmp_path, kit_record("c", True, solana, url="https://other.xyz/"))
+    # A capture with an address keys on it alone, so it does not join its domain's group.
+    write(tmp_path, kit_record("d", True, [{"to": DRAINER}], url="https://kit.xyz/"))
+    assert by_address(cr.holdings(tmp_path)) == {"fake": 3, "empty": 0}
+
+
+def test_holdings_join_captures_that_share_a_key_through_another_capture(tmp_path):
+    one, two, three = ("0x" + c * 40 for c in "123")
+    write(tmp_path, kit_record("a", True, [{"spender": one}]))
+    write(tmp_path, kit_record("b", True, [{"to": two}]))
+    write(tmp_path, kit_record("c", True, [{"spender": two, "to": TOKEN}, {"to": one}]))
+    write(tmp_path, kit_record("d", True, [{"to": three}]))
+    assert by_address(cr.holdings(tmp_path)) == {"fake": 2, "empty": 0}

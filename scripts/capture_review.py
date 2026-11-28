@@ -221,12 +221,43 @@ REACH_METHODS = frozenset({
 })
 
 
+# The fields that instrument.js decodes from a wallet request, as each `reaching` row lists them.
+REQUEST_FIELDS = ("to", "spender", "selector", "primary_type", "domain_name")
+
+
+def reaching_events(rec: dict, src: str = "page", event: str = "wallet_request") -> list[dict]:
+    """The events from src of type event whose method asks to sign or send a transaction or typed data. A page can
+    write an event of any shape, so each field is read as optional and the method must be a name."""
+    return [e for e in rec["events"] if e.get("src") == src and e.get("type") == event
+            and isinstance(e.get("method"), str) and e["method"] in REACH_METHODS]
+
+
 def reach_methods(rec: dict, src: str = "page", event: str = "wallet_request") -> list[str]:
     """The transaction and typed-data methods that the page asked the wallet for, once each, or with src `stub` and
-    event `stub_call`, those that reached the stub. A page can write an event of any shape, so each field is read as
-    optional and the method must be a name."""
-    return sorted({e["method"] for e in rec["events"] if e.get("src") == src and e.get("type") == event
-                   and isinstance(e.get("method"), str) and e["method"] in REACH_METHODS})
+    event `stub_call`, those that reached the stub."""
+    return sorted({e["method"] for e in reaching_events(rec, src, event)})
+
+
+def drainer_keys(requests: list[dict], domain: str) -> set[str]:
+    """The keys that tie a capture's reaching requests to a kit. Each request gives its spender, or else its `to`,
+    whichever comes first as a string other than `self`, the stub's own account, lowercased. A capture whose requests
+    give none, such as one that only asks a Solana wallet, has one key, `domain:` and its registered domain."""
+    keys = set()
+    for e in requests:
+        address = next((v for v in (e.get("spender"), e.get("to")) if isinstance(v, str) and v != "self"), None)
+        if address is not None:
+            keys.add(address.lower())
+    return keys or {f"domain:{domain}"}
+
+
+def groups(key_sets: list[set[str]]) -> int:
+    """The number of groups that the captures make when captures that share a key, directly or through other
+    captures, join one group."""
+    joined: list[set[str]] = []
+    for keys in key_sets:
+        touching = [g for g in joined if g & keys]
+        joined = [g for g in joined if not g & keys] + [keys.union(*touching)]
+    return len(joined)
 
 
 PILOT_MS = 24 * 3_600_000
@@ -238,17 +269,21 @@ def holdings(root: Path) -> dict:
     by source, which a task has before its arm acts and so are the balance check, the captures by outcome, and those
     that reach a transaction or typed-data request, with the share of the arm's captures that reach and its Wilson
     interval. Every capture counts whatever its outcome, because the crawler sets `loaded` only at the end of its
-    steps, so a drainer that times out during the claim step would otherwise drop out. For phish,
-    fake - empty with Newcombe's interval, and the pick: fake when the interval is above zero, empty when it is below,
-    and split otherwise. `reaching` lists each phish capture that reaches, by registered domain, so that one kit on
-    many domains shows. `stub_reached` counts the captures in which a reaching method reached the stub, including calls
-    the hook missed. It describes an arm and is not part of the rule. `complete` is true once the pull holds a capture
-    that started at or after the window's end, so a pick from a window still running says so."""
+    steps, so a drainer that times out during the claim step would otherwise drop out. One kit on many domains would
+    count once per domain, so each phish arm also counts its reaching captures by drainer address: the captures that
+    share a key of drainer_keys, directly or through other captures, are one group. `reached_by_address` is the arm's
+    number of groups, with its Wilson interval over the same captures. For phish, fake - empty of both counts, each
+    with Newcombe's interval, and the pick: fake when both intervals are above zero, empty when both are below, and
+    split otherwise. `reaching` lists each phish capture that reaches, by registered domain, with its sources and the
+    distinct string values of REQUEST_FIELDS in its reaching requests, so that what joins a group shows.
+    `stub_reached` counts the captures in which a reaching method reached the stub, including calls the hook missed.
+    It describes an arm and is not part of the rule. `complete` is true once the pull holds a capture that started at
+    or after the window's end, so a pick from a window still running says so."""
     start = first_start(root)
     end = None if start is None else start + PILOT_MS
     tally = {label: {arm: {"sources": Counter(), "outcomes": Counter(), "reached": 0, "stub_reached": 0}
                      for arm in ("empty", "fake")} for label in ("phish", "benign")}
-    reaching = []
+    reaching, keys = [], {"empty": [], "fake": []}
     for p in [] if start is None else capture_paths(root, start, end):
         rec = read(p)
         label, arm = rec["task"]["label"], "fake" if rec["crawler"]["wallet"]["fake_holdings"] else "empty"
@@ -258,9 +293,12 @@ def holdings(root: Path) -> dict:
         if methods := reach_methods(rec):
             c["reached"] += 1
             if label == "phish":
-                url = rec["task"]["url"]
-                reaching.append({"url": url, "domain": reg_domain(url_host(url)), "arm": arm, "outcome": rec["outcome"],
-                                 "methods": methods})
+                url, requests = rec["task"]["url"], reaching_events(rec)
+                domain = reg_domain(url_host(url))
+                keys[arm].append(drainer_keys(requests, domain))
+                reaching.append({"url": url, "domain": domain, "arm": arm, "outcome": rec["outcome"], "methods": methods,
+                                 "sources": rec["task"]["sources"]}
+                                | {f: sorted({e[f] for e in requests if isinstance(e.get(f), str)}) for f in REQUEST_FIELDS})
         if reach_methods(rec, "stub", "stub_call"):
             c["stub_reached"] += 1
 
@@ -276,14 +314,24 @@ def holdings(root: Path) -> dict:
         "complete": start is not None and bool(capture_paths(root, end)),
         "arms": {label: {arm: arm_report(c) for arm, c in arms.items()} for label, arms in tally.items()},
         "phish_fake_minus_empty": None,
+        "phish_fake_minus_empty_by_address": None,
         "pick": "split",
         "reaching": sorted(reaching, key=lambda r: (r["domain"], r["url"])),
     }
+    for arm, key_sets in keys.items():
+        a = report["arms"]["phish"][arm]
+        a["reached_by_address"] = groups(key_sets)
+        a["wilson95_by_address"] = wilson(a["reached_by_address"], a["captures"])
     fake, empty = report["arms"]["phish"]["fake"], report["arms"]["phish"]["empty"]
     if fake["captures"] and empty["captures"]:
-        d, lower, upper = newcombe(fake["reached"], fake["captures"], empty["reached"], empty["captures"])
-        report["phish_fake_minus_empty"] = {"difference": d, "newcombe95": (lower, upper)}
-        report["pick"] = "fake" if lower > 0 else "empty" if upper < 0 else "split"
+        intervals = []
+        for name, count in (("phish_fake_minus_empty", "reached"),
+                            ("phish_fake_minus_empty_by_address", "reached_by_address")):
+            d, lower, upper = newcombe(fake[count], fake["captures"], empty[count], empty["captures"])
+            report[name] = {"difference": d, "newcombe95": (lower, upper)}
+            intervals.append((lower, upper))
+        report["pick"] = ("fake" if all(lo > 0 for lo, _ in intervals)
+                          else "empty" if all(hi < 0 for _, hi in intervals) else "split")
     return report
 
 
