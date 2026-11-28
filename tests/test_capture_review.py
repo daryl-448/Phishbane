@@ -98,3 +98,17 @@ def test_since_drops_captures_that_started_earlier(tmp_path):
     assert since == 1_763_700_030_000.0
     assert [p.name for p in cr.capture_paths(tmp_path, since)] == ["late.json.gz"]
     assert cr.summary(tmp_path, since)["captures"] == 1
+
+
+def test_until_drops_captures_that_started_at_or_after_it_on_any_day(tmp_path):
+    noon = cr.epoch_ms("2026-11-21T12:00:00Z")  # write() files captures under 2026-11-21, their UTC start date
+    for task_id, started in [("in", noon), ("edge", noon + 60_000)]:
+        write(tmp_path, record(task_id, "benign", [], started=started))
+    later = record("next-day", "benign", [], started=noon + 86_400_000)
+    day = tmp_path / "captures" / "2026-11-22"
+    day.mkdir(parents=True)
+    (day / "next-day.json.gz").write_bytes(gzip.compress(json.dumps(later).encode()))
+
+    assert [p.name for p in cr.capture_paths(tmp_path, until=noon + 60_000)] == ["in.json.gz"]
+    assert [p.name for p in cr.capture_paths(tmp_path, noon, noon + 86_400_000)] == ["edge.json.gz", "in.json.gz"]
+    assert len(cr.capture_paths(tmp_path, since=noon)) == 3
