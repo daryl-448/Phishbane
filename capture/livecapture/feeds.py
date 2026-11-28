@@ -141,11 +141,20 @@ def parse_ncasp(text: str) -> list[str]:
     return _sites([row.get("ae_website") for row in _csv_rows(text)])
 
 
+def _chainpatrol_url(asset: dict) -> str | None:
+    kind, content = asset.get("type"), asset.get("content")
+    if kind not in ("URL", "PAGE") or not isinstance(content, str):
+        return None
+    content = content.strip()
+    if kind == "URL" and not _HOST.fullmatch(content):
+        return None
+    return site_url(content if content.startswith(("http://", "https://")) else f"https://{content}")
+
+
 def parse_chainpatrol(text: str) -> list[str]:
-    """ChainPatrol's saved assets: the root of each URL asset, a host name, and each PAGE asset, a host and path, as
-    an https URL. Pages on block explorers and app stores are left out."""
-    assets = (a for a in json.loads(text) if a.get("type") in ("URL", "PAGE") and isinstance(a.get("content"), str))
-    urls = (site_url(a["content"]) for a in assets)
+    """ChainPatrol's saved assets: the root of each URL asset that is a host name, so not a pattern such as
+    `*.evil.com`, and each PAGE asset, a host and path, as an https URL. Pages on the listing sites are left out."""
+    urls = (_chainpatrol_url(a) for a in json.loads(text))
     return list(dict.fromkeys(
         u for u in urls if u and site(u) not in LISTING_SITES and urlsplit(u).hostname not in LISTING_SITES
     ))

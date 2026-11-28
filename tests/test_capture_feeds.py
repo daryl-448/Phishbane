@@ -415,9 +415,14 @@ def test_chainpatrol_gives_each_site_and_page_once_without_listing_pages():
         {"id": 8, "type": "PAGE", "content": "docs.google.com/forms/d/e/x/viewform"},
         {"id": 9, "type": "TWITTER", "content": "x.com/fake_support"},
         {"id": 10, "type": "URL", "content": "sample-48.test"},
+        {"id": 11, "type": "PAGE", "content": "evil.test/login?next=https://metamask.io/"},
+        {"id": 12, "type": "URL", "content": "*.evil.test"},
+        {"id": 13, "type": "PAGE", "content": "https://drain.test/claim"},
+        {"id": 14, "type": "URL", "content": "etherscan.io"},
     ])
     assert PHISH_FEEDS["chainpatrol"].parse(saved) == [
         "https://sample-48.test/", "https://hosted.example/view/sample/home",
-        "https://docs.google.com/forms/d/e/x/viewform",
+        "https://docs.google.com/forms/d/e/x/viewform", "https://evil.test/login?next=https://metamask.io/",
+        "https://drain.test/claim",
     ]
     assert not PHISH_FEEDS["chainpatrol"].new_only and list(PHISH_FEEDS)[-1] == "chainpatrol"
