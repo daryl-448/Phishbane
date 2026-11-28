@@ -44,6 +44,10 @@ fi
 id capture >/dev/null 2>&1 || useradd --system --home-dir "$HOME_DIR" --create-home --shell /usr/sbin/nologin capture
 install -d -o capture -g capture "$HOME_DIR" /srv/capture "$DATA" "$DATA/feeds" "$DATA/feeds/tranco"
 
+# unattended-upgrades can hold the dpkg lock on a fresh droplet. apt-get, here and in playwright install-deps, waits
+# for it up to 10 minutes instead of failing.
+echo 'DPkg::Lock::Timeout "600";' >/etc/apt/apt.conf.d/90livecapture-lock
+
 # Playwright's bundled Node needs libatomic, which the minimal Ubuntu image lacks. A fresh droplet's package lists can
 # be empty or stale.
 if ! dpkg -s libatomic1 >/dev/null 2>&1; then

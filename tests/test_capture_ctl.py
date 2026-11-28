@@ -133,6 +133,14 @@ def test_every_variable_the_unit_reads_is_set_by_every_target():
         assert braced | unbraced <= set(target_env(target)), target.name
 
 
+def test_setup_makes_apt_wait_for_the_dpkg_lock_before_its_first_apt_call():
+    lines = [line.strip() for line in (DEPLOY / "setup.sh").read_text().splitlines()]
+    lock = lines.index("""echo 'DPkg::Lock::Timeout "600";' >/etc/apt/apt.conf.d/90livecapture-lock""")
+    # playwright install-deps runs apt-get too.
+    apt = [i for i, line in enumerate(lines) if not line.startswith("#") and re.search(r"\bapt-get\b|install-deps", line)]
+    assert apt and lock < min(apt)
+
+
 def test_u4_deploy_refuses_before_its_time_and_runs_after_it(ctl):
     out, calls = ctl.run("u4", "deploy", now="2026-12-05T08:41:28Z")
     assert out.returncode == 1 and "2026-12-05T08:41:29Z" in out.stderr
