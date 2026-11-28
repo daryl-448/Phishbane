@@ -4,7 +4,19 @@ import logging
 import sys
 from pathlib import Path
 
-from . import service
+from . import feeds, service
+
+
+def _names(registry: dict, what: str):
+    """An argparse type: comma-separated names from the registry, as the registry's entries in registry order."""
+
+    def parse(value: str) -> dict:
+        names = {n.strip() for n in value.split(",") if n.strip()}
+        if unknown := sorted(names - set(registry)):
+            raise argparse.ArgumentTypeError(f"unknown {what} {', '.join(unknown)}; valid: {', '.join(registry)}")
+        return {n: entry for n, entry in registry.items() if n in names}
+
+    return parse
 
 
 def main(argv=None) -> int:
@@ -12,21 +24,34 @@ def main(argv=None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="the capture service loop")
     run.add_argument("--data", type=Path, required=True)
+    run.add_argument(
+        "--feeds", type=_names(feeds.PHISH_FEEDS, "feed"), default=feeds.PHISH_FEEDS, metavar="NAMES",
+        help=f"comma-separated phish feeds, empty for none (default: all of {','.join(feeds.PHISH_FEEDS)})",
+    )
+    run.add_argument(
+        "--benign", type=_names(feeds.BENIGN_LISTS, "benign list"), default=feeds.BENIGN_LISTS, metavar="NAMES",
+        help=f"comma-separated benign homepage lists, empty for none (default: all of {','.join(feeds.BENIGN_LISTS)})",
+    )
     status = commands.add_parser("status", help="print queue and capture counts as JSON")
     status.add_argument("--data", type=Path, required=True)
     once = commands.add_parser("once", help="capture one URL now and print the record path")
     once.add_argument("url")
     once.add_argument("--data", type=Path, required=True)
     once.add_argument("--label", choices=("phish", "benign"), default="benign")
+    for command in (run, once):
+        command.add_argument("--fake-holdings", action="store_true", help="the stub wallet reports holdings")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stderr)
     args.data.mkdir(parents=True, exist_ok=True)
-    if args.command == "run":
-        return service.serve(args.data)
     if args.command == "status":
         print(json.dumps(service.status(args.data), indent=2, sort_keys=True))
         return 0
-    record = service.once(args.data, args.url, args.label)
+    capture_options = {"fake_holdings": True} if args.fake_holdings else {}
+    if args.command == "run":
+        return service.serve(
+            args.data, phish_feeds=args.feeds, benign_lists=args.benign, capture_options=capture_options
+        )
+    record = service.once(args.data, args.url, args.label, capture_options)
     print(record)
     return 0 if record else 1
 

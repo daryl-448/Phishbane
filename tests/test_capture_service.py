@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from livecapture import __main__ as cli
 from livecapture import feeds, service
 from livecapture.taskdb import TaskDB, new_task
 
@@ -156,6 +157,9 @@ def test_homepages_come_from_the_enabled_lists_in_turn(tmp_path):
     assert {(t.label, t.kind, t.rank, t.tranco_list) for t in crypto} == {("benign", "home", None, None)}
     assert {(t.label, t.kind, t.tranco_list) for t in claimed if t.source == "tranco"} == {("benign", "home", "GQ9JK")}
     assert all(t.url == f"https://site{t.rank}.test/" for t in claimed if t.source == "tranco")
+    # Each list is walked in a shuffle seeded by its name.
+    dapps = feeds.home_order([feeds.Home(f"https://dapp{i}.test/") for i in range(3)], "defillama")
+    assert [t.url for t in crypto] == [h.url for h in dapps]
 
     # After a restart the lists are walked in the same order, past the homepages that already have a task.
     again = service.Benign(lists)
@@ -215,3 +219,36 @@ def test_a_list_that_fails_to_load_is_tried_again_and_later_crypto_lists_wait_fo
     benign.load(paths.feeds)
     assert [(t.source, t.url) for t in benign.take(db, 5)] == [("first", "https://dapp.io/"), ("second", "https://swap.xyz/")]
     assert len(attempts) == 2
+
+
+def test_run_options_pick_sources_and_the_holdings_mode(tmp_path, monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(service, "serve", lambda data, **kwargs: calls.append((data, kwargs)) or 0)
+    monkeypatch.setattr(service, "once", lambda *args: calls.append(args) or tmp_path / "record.json.gz")
+    data = ["--data", str(tmp_path)]
+
+    assert cli.main(["run", *data]) == 0
+    assert calls.pop() == (tmp_path, {
+        "phish_feeds": feeds.PHISH_FEEDS, "benign_lists": feeds.BENIGN_LISTS, "capture_options": {},
+    })
+    assert cli.main(["run", *data, "--feeds", "metamask, certpl", "--benign", "", "--fake-holdings"]) == 0
+    _, kwargs = calls.pop()
+    assert list(kwargs["phish_feeds"]) == ["certpl", "metamask"] and kwargs["phish_feeds"]["metamask"] is feeds.PHISH_FEEDS["metamask"]
+    assert kwargs["benign_lists"] == {} and kwargs["capture_options"] == {"fake_holdings": True}
+    assert cli.main(["run", *data, "--benign", "coingecko,defillama", "--feeds", ""]) == 0
+    _, kwargs = calls.pop()
+    assert list(kwargs["benign_lists"]) == ["defillama", "coingecko"] and kwargs["phish_feeds"] == {}
+
+    assert cli.main(["once", "https://a.test/", *data, "--fake-holdings"]) == 0
+    assert calls.pop() == (tmp_path, "https://a.test/", "benign", {"fake_holdings": True})
+    assert cli.main(["once", "https://a.test/", *data]) == 0
+    assert calls.pop() == (tmp_path, "https://a.test/", "benign", {})
+
+    capsys.readouterr()
+    for option, value in (("--feeds", "openphish,metamaks"), ("--benign", "tranco,coinmarketcap")):
+        with pytest.raises(SystemExit) as exit:
+            cli.main(["run", *data, option, value])
+        err = capsys.readouterr().err
+        assert exit.value.code == 2 and value.split(",")[1] in err
+        assert ", ".join(feeds.PHISH_FEEDS if option == "--feeds" else feeds.BENIGN_LISTS) in err
+    assert calls == []
