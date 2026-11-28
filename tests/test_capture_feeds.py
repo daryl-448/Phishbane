@@ -505,6 +505,19 @@ def test_chainpatrol_skips_a_listing_host_written_with_a_trailing_dot():
     assert PHISH_FEEDS["chainpatrol"].parse(saved) == ["https://drain.test./claim"]
 
 
+def test_chainpatrol_lowercases_each_host_and_reads_a_url_asset_with_one_trailing_dot():
+    saved = json.dumps([
+        {"id": 1, "type": "URL", "content": "Evil.test"},
+        {"id": 2, "type": "URL", "content": "evil.test"},
+        {"id": 3, "type": "PAGE", "content": "Drain.Test/Claim"},
+        {"id": 4, "type": "PAGE", "content": "HTTPS://DRAIN.test/Claim"},
+        {"id": 5, "type": "URL", "content": "Dot.test."},
+        {"id": 6, "type": "URL", "content": "two.test.."},
+        {"id": 7, "type": "URL", "content": "Etherscan.IO."},
+    ])
+    assert PHISH_FEEDS["chainpatrol"].parse(saved) == ["https://evil.test/", "https://drain.test/Claim", "https://dot.test./"]
+
+
 def test_chainpatrol_skips_extension_stores_and_trackers_by_host_and_keeps_other_hosts_on_their_domains():
     listings = [
         "chromewebstore.google.com/detail/fake-wallet/abc", "chrome.google.com/webstore/detail/fake-wallet/abc",

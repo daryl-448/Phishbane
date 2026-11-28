@@ -160,16 +160,22 @@ def _chainpatrol_url(asset: dict) -> str | None:
     if kind not in ("URL", "PAGE") or not isinstance(content, str):
         return None
     content = content.strip()
-    if kind == "URL" and not _HOST.fullmatch(content):
+    if kind == "URL" and not _HOST.fullmatch(content.removesuffix(".")):
         return None
     url = site_url(content if content.lower().startswith(("http://", "https://")) else f"https://{content}")
-    return url if url and _HOST.fullmatch(urlsplit(url).hostname.removesuffix(".")) else None
+    if url is None:
+        return None
+    parts = urlsplit(url)
+    if not _HOST.fullmatch(parts.hostname.removesuffix(".")):
+        return None
+    return urlunsplit(parts._replace(netloc=parts.netloc.lower()))
 
 
 def parse_chainpatrol(text: str) -> list[str]:
     """ChainPatrol's saved assets: the root of each URL asset that is a host name, so not a pattern such as
     `*.evil.com`, and each PAGE asset, a host and path, as an https URL when it has no scheme. A PAGE asset's host
-    must be a host name too. Pages on the listing sites are left out."""
+    must be a host name too. A host may end in one dot, and it is lowercased, so that `Evil.test` and `evil.test` are
+    one task. Pages on the listing sites are left out."""
     urls = (_chainpatrol_url(a) for a in json.loads(text))
     return list(dict.fromkeys(
         u for u in urls if u and site(u) not in LISTING_SITES and urlsplit(u).hostname.rstrip(".") not in LISTING_SITES
