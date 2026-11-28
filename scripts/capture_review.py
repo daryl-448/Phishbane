@@ -3,13 +3,15 @@
     uv run python scripts/capture_review.py summary [--root data/captures] [--since 2026-11-21T08:41:29Z] [--until ...]
     uv run python scripts/capture_review.py sample --seed 4 --since 2026-11-21T08:41:29Z [--until ...] [--n 25] [--out runs/capture-review]
     uv run python scripts/capture_review.py checks runs/capture-review/seed-4/checks.tsv
+    uv run python scripts/capture_review.py holdings --root data/captures-c5/pilot
 
 `summary` prints counts by class, kind, and outcome, captures per UTC day, the longest gap between captures, and
 the delay from the first feed listing to the capture. `sample` draws n phish and n benign captures, runs the checks
 that need no eyes, and writes `sheet.html` and `checks.tsv` for the rest. `checks` reads a filled `checks.tsv` and
 reports each column, with a Wilson interval for the share of phish that show a live phishing page. `--since` and
 `--until` keep captures that started at or after one UTC time and before another. The U4 week runs from
-2026-11-21T08:41:29Z to 2026-11-28T08:41:29Z (docs/PLAN.md, U4).
+2026-11-21T08:41:29Z to 2026-11-28T08:41:29Z (docs/PLAN.md, U4). `holdings` applies the C5 pilot's rule for the stub
+wallet's holdings mode to a pull folder (docs/PLAN.md, C5).
 """
 
 import argparse
@@ -188,6 +190,58 @@ def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
     return (centre - half, centre + half)
 
 
+def newcombe(k1: int, n1: int, k2: int, n2: int) -> tuple[float, float, float]:
+    """k1/n1 - k2/n2 and Newcombe's hybrid score 95% interval, built from the Wilson interval of each share."""
+    p1, p2 = k1 / n1, k2 / n2
+    (l1, u1), (l2, u2) = wilson(k1, n1), wilson(k2, n2)
+    d = p1 - p2
+    return d, d - math.sqrt((p1 - l1) ** 2 + (u2 - p2) ** 2), d + math.sqrt((u1 - p1) ** 2 + (p2 - l2) ** 2)
+
+
+# The wallet requests that ask to sign or send a transaction or typed data, as instrument.js names them: the EVM
+# methods it decodes, the legacy Solana methods, and the Wallet Standard features, named in full (DESIGN.md "Live
+# monitoring"). A Solana method reaches a request through the legacy provider's `request` too.
+REACH_METHODS = frozenset({
+    "eth_sendTransaction", "eth_signTransaction", "wallet_sendCalls",
+    "eth_signTypedData", "eth_signTypedData_v1", "eth_signTypedData_v3", "eth_signTypedData_v4",
+    "signTransaction", "signAllTransactions", "signAndSendTransaction", "signAndSendAllTransactions",
+    "solana:signTransaction", "solana:signAndSendTransaction",
+})
+
+
+def reaches(rec: dict) -> bool:
+    return any(e["src"] == "page" and e["type"] == "wallet_request" and e.get("method") in REACH_METHODS for e in rec["events"])
+
+
+def holdings(root: Path) -> dict:
+    """The C5 pilot's rule for the holdings mode, fixed before the pilot. Per label and arm, the arm being the record's
+    crawler.wallet.fake_holdings: captures, loaded captures, and loaded captures that reach a transaction or typed-data
+    request, with the share that reach and its Wilson interval. For phish, fake - empty with Newcombe's interval, and
+    the pick: fake when the interval is above zero, empty when it is below, and split otherwise."""
+    tally = {label: {arm: Counter() for arm in ("empty", "fake")} for label in ("phish", "benign")}
+    for p in capture_paths(root):
+        rec = read(p)
+        c = tally[rec["task"]["label"]]["fake" if rec["crawler"]["wallet"]["fake_holdings"] else "empty"]
+        c["captures"] += 1
+        if rec["outcome"] == "loaded":
+            c["loaded"] += 1
+            c["reached"] += reaches(rec)
+    report = {
+        "arms": {label: {arm: {"captures": c["captures"], "loaded": c["loaded"], "reached": c["reached"],
+                               "share": c["reached"] / c["loaded"] if c["loaded"] else None,
+                               "wilson95": wilson(c["reached"], c["loaded"])}
+                         for arm, c in arms.items()} for label, arms in tally.items()},
+        "phish_fake_minus_empty": None,
+        "pick": "split",
+    }
+    fake, empty = tally["phish"]["fake"], tally["phish"]["empty"]
+    if fake["loaded"] and empty["loaded"]:
+        d, lower, upper = newcombe(fake["reached"], fake["loaded"], empty["reached"], empty["loaded"])
+        report["phish_fake_minus_empty"] = {"difference": d, "newcombe95": (lower, upper)}
+        report["pick"] = "fake" if lower > 0 else "empty" if upper < 0 else "split"
+    return report
+
+
 def checks(path: Path) -> dict:
     with path.open() as f:
         rows = list(csv.DictReader(f, delimiter="\t"))
@@ -224,11 +278,15 @@ def main() -> None:
     d.add_argument("--until", type=epoch_ms, default=math.inf)
     c = sub.add_parser("checks")
     c.add_argument("tsv", type=Path)
+    h = sub.add_parser("holdings")
+    h.add_argument("--root", type=Path, required=True)
     args = ap.parse_args()
     if args.cmd == "summary":
         print(json.dumps(summary(args.root, args.since, args.until), indent=1))
     elif args.cmd == "sample":
         print(sample(args.root, args.seed, args.n, args.out, args.since, args.until))
+    elif args.cmd == "holdings":
+        print(json.dumps(holdings(args.root), indent=1))
     else:
         print(json.dumps(checks(args.tsv), indent=1))
 

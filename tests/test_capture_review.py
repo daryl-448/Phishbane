@@ -2,6 +2,8 @@ import csv
 import gzip
 import json
 
+import pytest
+
 import capture_review as cr
 
 HTML = "<html><head><title>Sign in</title></head><body><form><input type=password></form></body></html>"
@@ -112,3 +114,69 @@ def test_until_drops_captures_that_started_at_or_after_it_on_any_day(tmp_path):
     assert [p.name for p in cr.capture_paths(tmp_path, until=noon + 60_000)] == ["in.json.gz"]
     assert [p.name for p in cr.capture_paths(tmp_path, noon, noon + 86_400_000)] == ["edge.json.gz", "in.json.gz"]
     assert len(cr.capture_paths(tmp_path, since=noon)) == 3
+
+
+def wallet_record(task_id, label, fake_holdings, methods, outcome="loaded"):
+    """A protocol version 2 capture whose page made one wallet_request per method."""
+    events = [page(i + 1, "wallet_request", surface="window.ethereum", method=m) for i, m in enumerate(methods)]
+    rec = record(task_id, label, events) | {"schema": 2, "outcome": outcome}
+    rec["crawler"] = {"wallet": {"evm": "0x00000000000000000000000000000000000000aa", "solana": "S", "fake_holdings": fake_holdings}}
+    return rec
+
+
+# The transaction and typed-data requests that instrument.js can emit: EVM, legacy Solana, and Wallet Standard.
+REACHING = [
+    "eth_sendTransaction", "eth_signTransaction", "wallet_sendCalls", "eth_signTypedData", "eth_signTypedData_v1",
+    "eth_signTypedData_v3", "eth_signTypedData_v4", "signTransaction", "signAllTransactions", "signAndSendTransaction",
+    "signAndSendAllTransactions", "solana:signTransaction", "solana:signAndSendTransaction",
+]
+
+
+def test_holdings_counts_loaded_captures_that_reach_a_transaction_or_typed_data_request(tmp_path):
+    for i, method in enumerate(REACHING):
+        write(tmp_path, wallet_record(f"fake{i}", "phish", True, ["eth_requestAccounts", method]))
+    reads = ["eth_requestAccounts", "eth_accounts", "eth_chainId", "personal_sign", "eth_sign", "signMessage",
+             "solana:signMessage", "standard:connect", "connect"]
+    write(tmp_path, wallet_record("empty0", "phish", False, reads))
+    write(tmp_path, wallet_record("empty1", "phish", False, []))
+    write(tmp_path, wallet_record("empty2", "phish", False, ["eth_sendTransaction"], outcome="timeout"))
+    stub_only = wallet_record("empty3", "phish", False, [])
+    stub_only["events"].append({"t": 5, "src": "stub", "doc": None, "type": "stub_call", "method": "eth_sendTransaction",
+                                "answer": "reject"})
+    write(tmp_path, stub_only)
+    write(tmp_path, wallet_record("benign0", "benign", True, ["eth_signTypedData_v4"]))
+    write(tmp_path, wallet_record("benign1", "benign", False, ["eth_accounts"]))
+
+    report = cr.holdings(tmp_path)
+    counts = {(label, arm): (a["captures"], a["loaded"], a["reached"], a["share"])
+              for label, arms in report["arms"].items() for arm, a in arms.items()}
+    assert counts == {("phish", "fake"): (13, 13, 13, 1.0), ("phish", "empty"): (4, 3, 0, 0.0),
+                      ("benign", "fake"): (1, 1, 1, 1.0), ("benign", "empty"): (1, 1, 0, 0.0)}
+    assert report["arms"]["phish"]["empty"]["wilson95"] == pytest.approx((0.0, 0.5615), abs=1e-4)
+    assert json.loads(json.dumps(report))["pick"] == "fake"
+
+
+@pytest.mark.parametrize("fake, empty, interval, pick", [
+    # Newcombe (1998), "Interval estimation for the difference between independent proportions", method 10.
+    ((56, 70), (48, 80), (0.0524, 0.3339), "fake"),
+    ((48, 80), (56, 70), (-0.3339, -0.0524), "empty"),
+    ((5, 56), (0, 29), (-0.0381, 0.1926), "split"),
+])
+def test_holdings_picks_an_arm_only_when_the_phish_interval_excludes_zero(tmp_path, fake, empty, interval, pick):
+    for arm, (reached, loaded) in (("fake", fake), ("empty", empty)):
+        for i in range(loaded):
+            write(tmp_path, wallet_record(f"{arm}{i}", "phish", arm == "fake", ["eth_sendTransaction"] if i < reached else []))
+    report = cr.holdings(tmp_path)
+    diff = report["phish_fake_minus_empty"]
+    assert diff["difference"] == pytest.approx(fake[0] / fake[1] - empty[0] / empty[1])
+    assert diff["newcombe95"] == pytest.approx(interval, abs=6e-5)
+    assert report["pick"] == pick
+
+
+def test_holdings_keep_splitting_while_an_arm_has_no_loaded_phish(tmp_path):
+    for i in range(5):
+        write(tmp_path, wallet_record(f"fake{i}", "phish", True, ["eth_sendTransaction"]))
+    write(tmp_path, wallet_record("empty0", "phish", False, [], outcome="nav_error"))
+    report = cr.holdings(tmp_path)
+    assert report["phish_fake_minus_empty"] is None and report["pick"] == "split"
+    assert report["arms"]["phish"]["empty"]["share"] is None
