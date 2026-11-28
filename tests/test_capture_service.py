@@ -368,6 +368,24 @@ def test_once_and_serve_give_crawl_capture_the_holdings_of_their_mode(tmp_path, 
     assert arms == [("https://once.test/", fake), ("https://served.test/", fake)]
 
 
+def test_serve_gives_each_task_its_own_arm_when_split(tmp_path, monkeypatch):
+    candidates = [new_task(f"https://site{i}.test/", "phish", "metamask", "feed", 1.0) for i in range(20)]
+    tasks = [next(t for t in candidates if fakes_holdings(t.task_id) is fake) for fake in (False, True)]
+    arms = {}
+
+    def capture(browser, task, *, fake_holdings, **kwargs):
+        arms[task.url] = fake_holdings
+        if len(arms) == len(tasks):
+            signal.raise_signal(signal.SIGTERM)
+        return crawl.Capture({"task": task.record(), "started_at": 1.0, "finished_at": 2.0, "outcome": "loaded"})
+
+    monkeypatch.setattr(crawl, "Browser", FakeBrowser)
+    monkeypatch.setattr(crawl, "capture", capture)
+    TaskDB(service.Paths(tmp_path).db).enqueue(tasks, seen_at=1.0)
+    assert service.serve(tmp_path, phish_feeds={}, benign_lists={}, benign_queue=0, holdings="split") == 0
+    assert arms == {tasks[0].url: False, tasks[1].url: True}
+
+
 def test_split_holdings_depend_on_the_task_id_alone_and_halve_the_tasks():
     ids = [new_task(f"https://site{i}.test/", "phish", "x", "feed", 0).task_id for i in range(1000)]
     split = service.HOLDINGS["split"]
