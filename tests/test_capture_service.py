@@ -343,3 +343,46 @@ def test_split_holdings_depend_on_the_task_id_alone_and_halve_the_tasks():
     split = service.HOLDINGS["split"]
     assert [split(i) for i in ids] == [fakes_holdings(i) for i in ids] == [split(i) for i in ids]
     assert 450 <= sum(map(split, ids)) <= 550
+
+
+def test_chainpatrol_needs_its_key_which_reaches_only_the_feed(tmp_path, monkeypatch, capsys):
+    runs = []
+    monkeypatch.setattr(service, "serve", lambda data, **kwargs: runs.append((os.environ.get("CHAIN_PATROL_API"), kwargs)) or 0)
+    run = ["run", "--data", str(tmp_path), "--feeds", "metamask,chainpatrol", "--benign", ""]
+    for missing in (None, ""):
+        if missing is None:
+            monkeypatch.delenv("CHAIN_PATROL_API", raising=False)
+        else:
+            monkeypatch.setenv("CHAIN_PATROL_API", missing)
+        with pytest.raises(SystemExit) as exit:
+            cli.main(run)
+        assert exit.value.code == 2 and "CHAIN_PATROL_API" in capsys.readouterr().err and runs == []
+
+    monkeypatch.setenv("CHAIN_PATROL_API", "fake-key")
+    assert cli.main(run) == 0
+    key_in_environment, kwargs = runs.pop()
+    assert key_in_environment is None and "CHAIN_PATROL_API" not in os.environ
+    chosen = kwargs["phish_feeds"]
+    assert list(chosen) == ["metamask", "chainpatrol"] and chosen["metamask"] is feeds.PHISH_FEEDS["metamask"]
+    sent = []
+
+    def get(url, data=None, headers=None, timeout=30):
+        sent.append(headers)
+        return json.dumps({"assets": [], "next_page": None}).encode()
+
+    chosen["chainpatrol"].download(get, wait=lambda s: None)
+    assert [h["X-API-KEY"] for h in sent] == ["fake-key", "fake-key"]
+    with pytest.raises(TypeError):  # the registry's feed holds no key
+        feeds.PHISH_FEEDS["chainpatrol"].download(get, wait=lambda s: None)
+
+
+@pytest.mark.parametrize("argv", [["status"], ["once", "https://a.test/"], ["run", "--feeds", "openphish", "--benign", ""]])
+def test_every_command_takes_the_chainpatrol_key_out_of_the_environment(tmp_path, monkeypatch, argv):
+    monkeypatch.setenv("CHAIN_PATROL_API", "fake-key")
+    seen = []
+    key = lambda: seen.append(os.environ.get("CHAIN_PATROL_API"))
+    monkeypatch.setattr(service, "serve", lambda data, **kwargs: key() or 0)
+    monkeypatch.setattr(service, "once", lambda *args: key() or tmp_path / "record.json.gz")
+    monkeypatch.setattr(service, "status", lambda data: key() or {})
+    assert cli.main([*argv, "--data", str(tmp_path)]) == 0
+    assert seen == [None] and "CHAIN_PATROL_API" not in os.environ

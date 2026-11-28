@@ -1,10 +1,15 @@
 import argparse
+import dataclasses
+import functools
 import json
 import logging
+import os
 import sys
 from pathlib import Path
 
 from . import feeds, service
+
+KEY = "CHAIN_PATROL_API"  # the chainpatrol feed's API key, which systemd reads from /etc/livecapture/secrets.env
 
 
 def _names(registry: dict, what: str):
@@ -47,7 +52,15 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
-    args = parser().parse_args(argv)
+    # Out of the environment first, so neither Playwright's driver nor Chromium inherits the key.
+    key = os.environ.pop(KEY, None)
+    cli = parser()
+    args = cli.parse_args(argv)
+    if args.command == "run" and "chainpatrol" in args.feeds:
+        if not key:
+            cli.error(f"the chainpatrol feed needs {KEY} in the environment")
+        feed = args.feeds["chainpatrol"]
+        args.feeds["chainpatrol"] = dataclasses.replace(feed, download=functools.partial(feed.download, key=key))
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stderr)
     args.data.mkdir(parents=True, exist_ok=True)
     if args.command == "status":
