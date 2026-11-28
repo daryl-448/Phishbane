@@ -1,0 +1,13 @@
+<!doctype html>
+<html><head><title>Import wallet</title></head>
+<body>
+<form action="/submit" method="post">
+  <textarea name="mnemonic" rows="3" cols="60"></textarea>
+  <button type="submit" id="go">Import</button>
+</form>
+<script>
+// After the first word, the page moves focus to its submit button, where a typed space would press it.
+const area = document.querySelector('textarea');
+area.addEventListener('input', () => { if (area.value.includes(' ')) document.getElementById('go').focus(); });
+</script>
+</body></html>

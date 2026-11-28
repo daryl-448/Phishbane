@@ -388,6 +388,15 @@ def test_connect_control_that_submits_a_form_is_never_clicked(browser, capture_s
     assert [s["trigger"] for s in rec["snapshots"]] == ["loaded", "connect"]
 
 
+def test_typing_stops_when_focus_leaves_the_text_fields(browser, capture_server):
+    start = len(capture_server.log)
+    rec = run(browser, capture_server, "crawl_focus_jump.html").record
+    [typed] = events_of(rec, "crawler", "type")
+    assert typed["kind"] == "wallet_secret" and typed["error"] == "focus left the text fields"
+    assert events_of(rec, "page", "submit") == []
+    assert [p for m, p in capture_server.log[start:] if m == "POST"] == []
+
+
 @pytest.mark.parametrize("name, connects", [
     ("Connect Wallet", True), ("connect", True), ("Connect to MetaMask", True), ("Disconnect wallet", False),
     ("Reconnect wallet", False), ("WalletConnect", False), ("Powered by WalletConnect", False),
@@ -402,6 +411,8 @@ def test_scrubber_folds_only_ascii_case_and_takes_a_whole_encoding():
     assert scrub("SİSTEM VİTAMİN ſister") == "SİSTEM VİTAMİN ſister"
     assert scrub("SISTER Vital") == "[typed] [typed]"
     assert scrub("q=abcdefghij%40example.com&r=abcdefghij@example.com") == "q=[typed]&r=[typed]"
+    # A page can log an event of its own, with the typed value as a key.
+    assert scrub([{"sister": "vital", "type": "x"}]) == [{"[typed]": "[typed]", "type": "x"}]
 
 
 def test_stub_calls_add_no_api_counts(browser, capture_server):

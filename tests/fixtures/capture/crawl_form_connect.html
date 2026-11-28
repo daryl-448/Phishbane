@@ -6,7 +6,12 @@
   <input type="submit" value="Connect wallet">
   <label role="button" for="go">Connect to MetaMask</label>
   <button id="go" type="submit">Go</button>
+  <button type="submit"><span role="link">Connect Wallet</span></button>
+  <label for="go"><span role="button">Connect Wallet</span></label>
+  <label><input type="submit" style="display:none"><div role="button">Connect Wallet</div></label>
 </form>
+<form id="outside" action="/submit" method="post"></form>
+<button form="outside"><span role="button">Connect Wallet</span></button>
 <button type="button">Disconnect wallet</button>
 <a href="#walletconnect">Powered by WalletConnect</a>
 <a href="#wallet" id="link">Connect your wallet</a>

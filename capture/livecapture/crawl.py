@@ -22,6 +22,7 @@ from typing import NamedTuple
 from urllib.parse import quote, urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import Frame
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from playwright.sync_api import sync_playwright
 
@@ -74,12 +75,17 @@ CONNECT_NAME = re.compile(
 WALLET_NAME = re.compile(r"\b(?:metamask|phantom|browser\s+wallet|injected|detected)\b", re.I)
 CLAIM_NAME = re.compile(r"\b(?:claim|mint)", re.I)
 CONNECTS = frozenset({"eth_requestAccounts", "wallet_requestPermissions", "standard:connect", "connect"})
-# Whether a control submits a form, which the crawler never does, and the text it shows. A label clicks its control.
+# Whether a control submits a form, which the crawler never does, and the text it shows. A click on an element goes to
+# the button, input, or label that holds it, and a label clicks its control.
 CONTROL = """(e) => {
-  const c = e.localName === 'label' && e.control ? e.control : e;
-  return [!!c.form && (c.type === 'submit' || c.type === 'image'),
+  const b = e.closest('button, input, label'), c = b && b.localName === 'label' ? b.control : b;
+  return [!!c && !!c.form && (c.type === 'submit' || c.type === 'image'),
     (e.innerText || e.value || e.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().slice(0, 200)];
 }"""
+
+TEXT_FOCUSED = """() => { const e = document.activeElement;
+  return !!e && (e.localName === 'textarea' || e.isContentEditable || (e.localName === 'input'
+    && !['button', 'checkbox', 'color', 'file', 'image', 'radio', 'range', 'reset', 'submit'].includes(e.type))); }"""
 
 
 class Abandoned(Exception):
@@ -346,7 +352,7 @@ def _scrubber(typed: list[tuple[str, str | None]]):
         if isinstance(x, list):
             return [scrub(v) for v in x]
         if isinstance(x, dict):
-            return {k: scrub(v) for k, v in x.items()}
+            return {scrub(k): scrub(v) for k, v in x.items()}
         return x
 
     return scrub
@@ -459,7 +465,7 @@ class _Protocol:
             self.wait(1)
             self.snapshot("focus", screenshot=True)
             # 6. Type a synthetic value of the field's kind.
-            self.type(target)
+            self.type(*target)
             self.wait(2)
             self.snapshot("typed")
         else:
@@ -514,7 +520,7 @@ class _Protocol:
                 continue  # the frame detached
         return None
 
-    def click(self) -> dict | None:
+    def click(self) -> tuple[dict, Frame] | None:
         docs = self.s.current_docs()
         for field_event in pick_fields(self.s.events, docs)[:3]:
             found = next(
@@ -530,7 +536,7 @@ class _Protocol:
                 continue
             try:
                 found[0].locator(found[1]).click(timeout=self.left(3))
-                return field_event
+                return field_event, found[0]
             except PlaywrightError as e:
                 event["error"] = _message(e)
         return None
@@ -544,7 +550,15 @@ class _Protocol:
         ]
         return json.dumps(so_far, ensure_ascii=False) + "\n" + VOCABULARY
 
-    def type(self, field_event: dict) -> None:
+    def focus_lost(self, frame: Frame) -> str | None:
+        try:
+            return None if frame.evaluate(TEXT_FOCUSED) else "focus left the text fields"
+        except PlaywrightError as e:
+            return _message(e)  # the frame navigated or detached
+
+    def type(self, field_event: dict, frame: Frame) -> None:
+        """Type the value key by key. A space on a focused button or checkbox would click it, so typing stops before a
+        space when focus has left the text fields, as a grid that moves focus on its own can make it."""
         kind, seen = field_event["kind"], self.seen()
         secret = ("key" if field_event.get("secret") == "key" else "phrase") if kind == "wallet_secret" else None
         if secret == "key":
@@ -563,6 +577,9 @@ class _Protocol:
             return
         self.typed.append((value, secret))
         for ch in value:
+            if ch == " " and (lost := self.focus_lost(frame)):
+                event["error"] = lost
+                return
             self.page.keyboard.type(ch)
             self.page.wait_for_timeout(self.left(self.rng.uniform(0.06, 0.12)))
 
