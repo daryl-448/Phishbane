@@ -111,6 +111,51 @@ def test_events_from_frames_are_not_top(load):
         assert sum(f.locator("css=" + e["path"]).count() for f in docs[e["doc"]]) == 1
 
 
+def fields_by_id(events: list[dict]) -> dict[str, tuple]:
+    return {e["id"]: (e["kind"], e.get("secret")) for e in events if e["type"] == "credential_field"}
+
+
+def test_field_names_give_wallet_secret_and_password_kinds(load):
+    events = doc_events(load("field_names.html"), "/field_names.html")
+    key, phrase = ("wallet_secret", "key"), ("wallet_secret", "phrase")
+    expected = {f"k{i}": key for i in range(1, 7)} | {f"p{i}": phrase for i in range(1, 15)}
+    expected |= {"n1": ("password", None)} | {f"w{i}": ("password", None) for i in range(1, 7)} | {"x3": ("otp", None)}
+    assert fields_by_id(events) == expected
+    assert all("secret" not in e for e in events if e["type"] == "credential_field" and e["kind"] != "wallet_secret")
+    assert {e["input_type"] for e in events if e.get("id") == "k6"} == {"password"}
+
+
+def test_seed_grid_in_a_form_is_wallet_secret(load):
+    events = doc_events(load("field_grid_form.html"), "/field_grid_form.html")
+    assert fields_by_id(events) == {f"word{i}": ("wallet_secret", "phrase") for i in range(1, 13)}
+
+
+def test_seed_grid_without_a_form_counts_only_formless_inputs(load):
+    events = doc_events(load("field_grid_loose.html"), "/field_grid_loose.html")
+    assert fields_by_id(events) == {f"w{i}": ("wallet_secret", "phrase") for i in range(1, 13)}
+
+
+def test_twelve_inputs_without_phrase_words_are_not_wallet_secret(load):
+    events = doc_events(load("field_scotrail.html"), "/field_scotrail.html")
+    assert fields_by_id(events) == {"email": ("identifier", None)}
+
+
+def test_recovery_phrase_textarea_reports_focus_and_length_only(load):
+    s = load("field_textarea.html")
+    s.page.click("#phrase")
+    phrase = "ocean legal"
+    s.page.keyboard.type(phrase, delay=20)
+    s.page.wait_for_timeout(500)
+    events = doc_events(s, "/field_textarea.html")
+    field = next(e for e in events if e["type"] == "credential_field")
+    assert (field["kind"], field["secret"], field["input_type"], field["visible"]) == ("wallet_secret", "phrase", "textarea", True)
+    focus = [e for e in events if e["type"] == "focus"]
+    assert [(e["kind"], e["credential"], e["path"]) for e in focus] == [("wallet_secret", True, field["path"])]
+    inputs = [e for e in events if e["type"] == "input"]
+    assert [(e["kind"], e["length"]) for e in inputs] == [("wallet_secret", n) for n in range(1, len(phrase) + 1)]
+    assert "ocean" not in json.dumps(s.events)
+
+
 def test_submit_by_event_and_by_call(load, capture_server):
     events = doc_events(load("submit.html"), "/submit.html")
     submits = [(e["via"], e["action"], e["method"]) for e in events if e["type"] == "submit"]

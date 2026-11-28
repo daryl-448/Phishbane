@@ -16,8 +16,11 @@
   const random = Math.random, setT = W.setTimeout, esc = W.CSS && W.CSS.escape;
   const checkVis = Element.prototype.checkVisibility, rect = Element.prototype.getBoundingClientRect;
   const getAttr = Element.prototype.getAttribute, qsa = Element.prototype.querySelectorAll, dqsa = Document.prototype.querySelectorAll;
-  const inputValue = getDesc(HTMLInputElement.prototype, 'value').get;
+  const inputValue = getDesc(HTMLInputElement.prototype, 'value').get, textareaValue = getDesc(HTMLTextAreaElement.prototype, 'value').get;
+  const inputForm = getDesc(HTMLInputElement.prototype, 'form').get, formElements = getDesc(HTMLFormElement.prototype, 'elements').get;
   const formAction = getDesc(HTMLFormElement.prototype, 'action').get, formMethod = getDesc(HTMLFormElement.prototype, 'method').get;
+  const docTitle = getDesc(Document.prototype, 'title').get, docBody = getDesc(Document.prototype, 'body').get;
+  const innerText = getDesc(HTMLElement.prototype, 'innerText').get;
   const EVENT = '__antiphish';
 
   const now = () => origin + apply(perfNow, perf, []);
@@ -164,30 +167,75 @@
     } catch (e) {}
   }
 
-  // Credential fields. This is the exact rule DESIGN.md defers to. Precedence: password, otp, card, identifier.
+  // Credential fields. This is the exact rule DESIGN.md defers to. Precedence: wallet_secret, password, otp, a text input
+  // named as a password, card, identifier. A textarea can only be wallet_secret. Names are the name, id, placeholder,
+  // aria-label, and label text, with camelCase, _, -, and . split into lowercase words.
   const FIELD_TYPES = Object.assign(create(null), { text: 1, email: 1, tel: 1, number: 1, search: 1, url: 1 });
-  const ID_NAME = /user|log[\s_-]?in|e-?mail|account|phone/i;
-  const OTP_NAME = /one[\s_-]?time|(^|[^a-z])otp|(^|[^a-z])pin([^a-z]|$)|passcode|verification[\s_-]?code|2fa|mfa|totp/i;
-  const CARD_NAME = /card[\s_-]?(number|num|no)|cc[\s_-]?(number|num|no)|cvv|cvc/i;
-  const isInput = (el) => el && el.nodeType === 1 && el.localName === 'input' && el.namespaceURI === 'http://www.w3.org/1999/xhtml';
+  const ID_NAME = /user|log[\s_-]?in|e ?mail|account|phone/;
+  const OTP_NAME = /one[\s_-]?time|(^|[^a-z])otp|(^|[^a-z])pin([^a-z]|$)|passcode|verification[\s_-]?code|2fa|mfa|totp/;
+  const CARD_NAME = /card[\s_-]?(number|num|no)|cc[\s_-]?(number|num|no)|cvv|cvc/;
+  const PASSWORD_NAME = /pass ?(?:word|wd)(?!less)|(?<![a-z])pwd(?![a-z])/;
+  const KEY_NAME = /priv(?:ate)? ?keys?/;
+  const PHRASE_NAME = /(?:seed|recovery|backup) ?(?:phrase|words?)|secret ?phrase|mnemonic|pass ?phrase|(?<!\d)(?:12|15|18|21|24) ?words?|(?:recovery|wallet) ?seed/;
+  // The grid rule: 12, 18, or 24 text or password inputs in one group, on a page whose title or text names a phrase.
+  const PAGE_PHRASE = /(?:recovery|seed|secret)[\s_-]*phrase|mnemonic/i;
+  const GRID_SIZES = Object.assign(create(null), { 12: 1, 18: 1, 24: 1 });
+  const isInput = (el) => el && el.nodeType === 1 && (el.localName === 'input' || el.localName === 'textarea') &&
+    el.namespaceURI === 'http://www.w3.org/1999/xhtml';
   const attr = (el, name) => apply(getAttr, el, [name]);
-  const kindOf = (el) => {
-    const type = el.type;
-    if (type === 'password') return 'password';
-    if (!FIELD_TYPES[type]) return null;
-    const tokens = (attr(el, 'autocomplete') || '').toLowerCase().split(/\s+/);
+  const namesOf = (el) => {
     let label = '';
     const labels = el.labels;
     for (let i = 0; labels && i < labels.length; i++) label += ' ' + (labels[i].textContent || '').slice(0, 200);
-    const names = [attr(el, 'name'), attr(el, 'id'), attr(el, 'placeholder'), attr(el, 'aria-label'), label].join(' ');
+    return [attr(el, 'name'), attr(el, 'id'), attr(el, 'placeholder'), attr(el, 'aria-label'), label].join(' ')
+      .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/([a-z\d])([A-Z])/g, '$1 $2').replace(/[\s_.-]+/g, ' ').toLowerCase();
+  };
+  const secretOf = (names) => (KEY_NAME.test(names) ? 'key' : PHRASE_NAME.test(names) ? 'phrase' : null);
+  // One scan or mutation batch reads each group's size and the page text at most once, so a scan stays linear.
+  const batch = () => ({ forms: new WM(), loose: -1, phrase: null });
+  const gridCount = (els, loose) => {
+    let n = 0;
+    for (let i = 0; i < els.length; i++) {
+      const el = els[i], t = el.type;
+      if (el.localName === 'input' && (t === 'text' || t === 'password') && !(loose && apply(inputForm, el, []))) n++;
+    }
+    return n;
+  };
+  const inGrid = (el, b) => {
+    const form = apply(inputForm, el, []);
+    let n;
+    if (form) {
+      n = apply(wmGet, b.forms, [form]);
+      if (n === undefined) { n = gridCount(apply(formElements, form, []), false); apply(wmSet, b.forms, [form, n]); }
+    } else {
+      if (b.loose < 0) b.loose = gridCount(apply(dqsa, document, ['input']), true);
+      n = b.loose;
+    }
+    if (!GRID_SIZES[n]) return false;
+    if (b.phrase === null) {
+      const body = apply(docBody, document, []);
+      b.phrase = PAGE_PHRASE.test(apply(docTitle, document, []) + ' ' + (body ? apply(innerText, body, []) : ''));
+    }
+    return b.phrase;
+  };
+  const kindOf = (el, b) => {
+    if (el.localName === 'textarea') return secretOf(namesOf(el)) ? 'wallet_secret' : null;
+    const type = el.type;
+    if (type !== 'password' && !FIELD_TYPES[type]) return null;
+    const names = namesOf(el);
+    if (secretOf(names) || ((type === 'text' || type === 'password') && inGrid(el, b))) return 'wallet_secret';
+    if (type === 'password') return 'password';
+    const tokens = (attr(el, 'autocomplete') || '').toLowerCase().split(/\s+/);
     let ac = '';
     for (let i = 0; i < tokens.length; i++) {
       const t = tokens[i];
       if (t === 'one-time-code') return 'otp';
-      if (t.slice(0, 3) === 'cc-') ac = ac || 'card';
+      if (t === 'current-password' || t === 'new-password') ac = ac || 'password';
+      else if (t.slice(0, 3) === 'cc-') ac = ac || 'card';
       else if (t === 'username' || t === 'email' || t.slice(0, 3) === 'tel') ac = ac || 'identifier';
     }
     if (OTP_NAME.test(names)) return 'otp';
+    if (type === 'text' && (ac === 'password' || PASSWORD_NAME.test(names))) return 'password';
     if (ac === 'card' || CARD_NAME.test(names)) return 'card';
     if (ac === 'identifier' || type === 'email' || type === 'tel' || (type === 'text' && ID_NAME.test(names))) return 'identifier';
     return null;
@@ -221,11 +269,12 @@
     send(d, 'credential_field', {
       path: pathOf(el), kind, visible: vis, via, input_type: el.type,
       name: attr(el, 'name'), id: attr(el, 'id'), autocomplete: attr(el, 'autocomplete'),
+      ...(kind === 'wallet_secret' ? { secret: secretOf(namesOf(el)) || 'phrase' } : null),
     });
   };
-  const consider = (d, el, via) => {
+  const consider = (d, el, via, b) => {
     if (apply(wmHas, d.fields, [el])) return;
-    const kind = kindOf(el);
+    const kind = kindOf(el, b);
     if (!kind) return;
     const vis = visible(el);
     apply(wmSet, d.fields, [el, kind]);
@@ -233,11 +282,11 @@
     fieldEvent(d, el, kind, vis, via);
   };
   const checkHidden = (d) => {
-    const still = [];
+    const still = [], b = batch();
     for (let i = 0; i < d.hidden.length; i++) {
       const el = d.hidden[i];
       if (!el.isConnected) continue;
-      if (visible(el)) fieldEvent(d, el, kindOf(el) || apply(wmGet, d.fields, [el]), true, viaNow());
+      if (visible(el)) fieldEvent(d, el, kindOf(el, b) || apply(wmGet, d.fields, [el]), true, viaNow());
       else still[still.length] = el;
     }
     d.hidden = still;
@@ -250,40 +299,40 @@
       if (d.hidden.length) pollHidden(d);
     }), 1000]);
   };
-  const scan = (d, root, via) => {
-    const all = root === document ? apply(dqsa, document, ['input']) : apply(qsa, root, ['input']);
-    for (let i = 0; i < all.length; i++) consider(d, all[i], via);
+  const scan = (d, via) => {
+    const all = apply(dqsa, document, ['input,textarea']), b = batch();
+    for (let i = 0; i < all.length; i++) consider(d, all[i], via, b);
   };
 
   // DOM mutations, summed over windows of at most 250 ms.
   const ADDED = Object.assign(create(null), { form: 'forms', input: 'inputs', iframe: 'iframes', frame: 'iframes', script: 'scripts' });
   const zeroMutations = () => ({ added: 0, removed: 0, attributes: 0, forms: 0, inputs: 0, iframes: 0, scripts: 0 });
-  const countAdded = (d, node) => {
+  const countAdded = (d, node, b) => {
     const m = d.mutations;
     const els = [node];
-    const inner = apply(qsa, node, ['form,input,iframe,frame,script']);
+    const inner = apply(qsa, node, ['form,input,textarea,iframe,frame,script']);
     for (let i = 0; i < inner.length; i++) els[els.length] = inner[i];
     for (let i = 0; i < els.length; i++) {
-      const el = els[i], field = ADDED[el.localName];
-      if (!field || apply(wmHas, d.counted, [el])) continue;
+      const el = els[i], field = ADDED[el.localName], input = isInput(el);
+      if ((!field && !input) || apply(wmHas, d.counted, [el])) continue;
       apply(wmSet, d.counted, [el, 1]);
-      m[field]++;
-      if (isInput(el)) consider(d, el, viaNow());
+      if (field) m[field]++;
+      if (input) consider(d, el, viaNow(), b);
     }
   };
   const onMutations = (d) => guard((records) => {
     if (d !== doc) return;
-    const m = d.mutations;
+    const m = d.mutations, b = batch();
     for (let i = 0; i < records.length; i++) {
       const r = records[i];
       if (r.type === 'attributes') {
         m.attributes++;
-        if (isInput(r.target)) consider(d, r.target, viaNow());
+        if (isInput(r.target)) consider(d, r.target, viaNow(), b);
         continue;
       }
       m.added += r.addedNodes.length;
       m.removed += r.removedNodes.length;
-      for (let j = 0; j < r.addedNodes.length; j++) if (r.addedNodes[j].nodeType === 1) countAdded(d, r.addedNodes[j]);
+      for (let j = 0; j < r.addedNodes.length; j++) if (r.addedNodes[j].nodeType === 1) countAdded(d, r.addedNodes[j], b);
     }
     if (d.hidden.length) checkHidden(d);
     if (!d.mutationsTimer) {
@@ -313,25 +362,26 @@
     const mine = (fn) => (e) => { if (d === doc) fn(e); };
     send(d, 'doc_start', { url: location.href, top: W === W.top, referrer: document.referrer });
     apply(observe, new MO(onMutations(d)), [document, { childList: true, subtree: true, attributes: true }]);
-    on(document, 'DOMContentLoaded', mine(() => { send(d, 'dom_ready'); scan(d, document, 'parse'); }));
+    on(document, 'DOMContentLoaded', mine(() => { send(d, 'dom_ready'); scan(d, 'parse'); }));
     on(W, 'load', mine(() => send(d, 'load')));
     on(W, 'pagehide', mine(() => { flushCounts(d); send(d, 'pagehide'); }));
     on(document, 'focus', mine((e) => {
       const el = e.target;
       if (!isInput(el)) return;
-      const kind = kindOf(el);
+      const kind = kindOf(el, batch());
       flushCounts(d);
       send(d, 'focus', { path: pathOf(el), credential: !!kind, kind });
     }));
     on(document, 'input', mine((e) => {
       const el = e.target;
-      const kind = isInput(el) && kindOf(el);
+      const kind = isInput(el) && kindOf(el, batch());
       if (!kind) return;
       flushCounts(d);
-      send(d, 'input', { path: pathOf(el), kind, length: (apply(inputValue, el, []) || '').length });
+      const value = apply(el.localName === 'textarea' ? textareaValue : inputValue, el, []);
+      send(d, 'input', { path: pathOf(el), kind, length: (value || '').length });
     }));
     on(document, 'submit', mine((e) => submitted(e.target, 'event')));
-    scan(d, document, 'parse');
+    scan(d, 'parse');
   };
 
   try {
