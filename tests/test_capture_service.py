@@ -26,7 +26,7 @@ def test_serve_captures_feed_tasks_and_exits_zero_on_sigterm(capture_server, tmp
     db_path = data / "state" / "tasks.sqlite"
     code = (
         "import logging, sys; from pathlib import Path; from livecapture import service; logging.basicConfig(level=20); "
-        f"sys.exit(service.serve(Path({str(data)!r}), phish_feeds={{'fixture': service.feeds.Feed({feed.as_uri()!r})}}, benign_queue=0))"
+        f"sys.exit(service.serve(Path({str(data)!r}), phish_feeds={{'fixture': service.feeds.Feed({feed.as_uri()!r})}}, benign_lists={{}}, benign_queue=0))"
     )
     proc = subprocess.Popen(
         [sys.executable, "-c", code], env=os.environ | {"PYTHONPATH": str(CAPTURE)}, stderr=subprocess.PIPE, text=True
@@ -259,10 +259,6 @@ def test_run_options_pick_sources_and_the_holdings_mode(tmp_path, monkeypatch, c
     monkeypatch.setattr(service, "once", lambda *args: calls.append(args) or tmp_path / "record.json.gz")
     data = ["--data", str(tmp_path)]
 
-    assert cli.main(["run", *data]) == 0
-    assert calls.pop() == (tmp_path, {
-        "phish_feeds": feeds.PHISH_FEEDS, "benign_lists": feeds.BENIGN_LISTS, "capture_options": {},
-    })
     assert cli.main(["run", *data, "--feeds", "metamask, certpl", "--benign", "", "--fake-holdings"]) == 0
     _, kwargs = calls.pop()
     assert list(kwargs["phish_feeds"]) == ["certpl", "metamask"] and kwargs["phish_feeds"]["metamask"] is feeds.PHISH_FEEDS["metamask"]
@@ -279,8 +275,18 @@ def test_run_options_pick_sources_and_the_holdings_mode(tmp_path, monkeypatch, c
     capsys.readouterr()
     for option, value in (("--feeds", "openphish,metamaks"), ("--benign", "tranco,coinmarketcap")):
         with pytest.raises(SystemExit) as exit:
-            cli.main(["run", *data, option, value])
+            cli.main(["run", *data, "--feeds", "", "--benign", "", option, value])
         err = capsys.readouterr().err
         assert exit.value.code == 2 and value.split(",")[1] in err
         assert ", ".join(feeds.PHISH_FEEDS if option == "--feeds" else feeds.BENIGN_LISTS) in err
     assert calls == []
+
+
+@pytest.mark.parametrize("missing", ["--feeds", "--benign"])
+def test_run_names_its_feeds_and_benign_lists(tmp_path, monkeypatch, capsys, missing):
+    monkeypatch.setattr(service, "serve", lambda data, **kwargs: pytest.fail("serve ran"))
+    options = {"--feeds": "openphish", "--benign": "tranco"}
+    del options[missing]
+    with pytest.raises(SystemExit) as exit:
+        cli.main(["run", "--data", str(tmp_path), *[w for pair in options.items() for w in pair]])
+    assert exit.value.code == 2 and missing in capsys.readouterr().err

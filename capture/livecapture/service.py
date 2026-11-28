@@ -172,7 +172,7 @@ def poll(db: TaskDB, paths: Paths, source: str, feed: feeds.Feed) -> None:
 
 
 def serve(
-    data: Path, *, phish_feeds=feeds.PHISH_FEEDS, benign_lists=feeds.BENIGN_LISTS, benign_queue=BENIGN_QUEUE,
+    data: Path, *, phish_feeds: dict[str, feeds.Feed], benign_lists: dict[str, feeds.BenignList], benign_queue=BENIGN_QUEUE,
     capture_options: dict | None = None,
 ) -> int:
     paths = Paths(data)

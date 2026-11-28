@@ -19,18 +19,18 @@ def _names(registry: dict, what: str):
     return parse
 
 
-def main(argv=None) -> int:
+def parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="livecapture")
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="the capture service loop")
     run.add_argument("--data", type=Path, required=True)
     run.add_argument(
-        "--feeds", type=_names(feeds.PHISH_FEEDS, "feed"), default=feeds.PHISH_FEEDS, metavar="NAMES",
-        help=f"comma-separated phish feeds, empty for none (default: all of {','.join(feeds.PHISH_FEEDS)})",
+        "--feeds", type=_names(feeds.PHISH_FEEDS, "feed"), required=True, metavar="NAMES",
+        help=f"comma-separated phish feeds, empty for none, from {','.join(feeds.PHISH_FEEDS)}",
     )
     run.add_argument(
-        "--benign", type=_names(feeds.BENIGN_LISTS, "benign list"), default=feeds.BENIGN_LISTS, metavar="NAMES",
-        help=f"comma-separated benign homepage lists, empty for none (default: all of {','.join(feeds.BENIGN_LISTS)})",
+        "--benign", type=_names(feeds.BENIGN_LISTS, "benign list"), required=True, metavar="NAMES",
+        help=f"comma-separated benign homepage lists, empty for none, from {','.join(feeds.BENIGN_LISTS)}",
     )
     status = commands.add_parser("status", help="print queue and capture counts as JSON")
     status.add_argument("--data", type=Path, required=True)
@@ -40,7 +40,11 @@ def main(argv=None) -> int:
     once.add_argument("--label", choices=("phish", "benign"), default="benign")
     for command in (run, once):
         command.add_argument("--fake-holdings", action="store_true", help="the stub wallet reports holdings")
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv=None) -> int:
+    args = parser().parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stderr)
     args.data.mkdir(parents=True, exist_ok=True)
     if args.command == "status":
