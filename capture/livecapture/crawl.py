@@ -63,6 +63,19 @@ VOCABULARY = "\n".join([
     "signedexchange ping cspviolationreport preflight other GET HEAD POST PUT DELETE OPTIONS PATCH",
 ])
 
+# The connect step: accessible names of a control that connects a wallet, of a wallet in a connect dialog, and of a
+# control that claims or mints. Playwright runs them as JavaScript patterns.
+CONNECT_NAME = re.compile(
+    r"^\s*connect\s*$|connect\s+(?:to\s+)?(?:your\s+|a\s+|the\s+)?wallets?"
+    r"|connect\s+(?:to\s+)?(?:metamask|phantom|trust\s*wallet|walletconnect)|wallet\s*-?\s*connect",
+    re.I,
+)
+WALLET_NAME = re.compile(r"\b(?:metamask|phantom|browser\s+wallet|injected|detected)\b", re.I)
+CLAIM_NAME = re.compile(r"\b(?:claim|mint)", re.I)
+CONNECTS = frozenset({"eth_requestAccounts", "wallet_requestPermissions", "standard:connect", "connect"})
+# Whether a control submits a form, which the crawler never does, and the text it shows.
+CONTROL = """(e) => [!!e.form && (e.type === 'submit' || e.type === 'image'),
+  (e.innerText || e.value || e.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().slice(0, 200)]"""
 
 
 class Abandoned(Exception):
@@ -441,9 +454,57 @@ class _Protocol:
             self.type(target)
             self.wait(2)
             self.snapshot("typed")
+        else:
+            self.connect()
         # 7. Let the last counts event arrive.
         self.wait(1)
         return "loaded", None
+
+    def connect(self) -> None:
+        """The connect step: a control that names connecting a wallet, then a wallet choice if the stub did not
+        connect, then, once the stub connected, a control that names claiming or minting."""
+        mark = len(self.s.events)
+        if self.press("connect", CONNECT_NAME, 2):
+            if not self.connected(mark):
+                self.press("wallet", WALLET_NAME, 2)
+            self.snapshot("connect", screenshot=True)
+        if self.connected(0) and self.press("claim", CLAIM_NAME, 3):
+            self.snapshot("claim", screenshot=True)
+
+    def connected(self, since: int) -> bool:
+        """Whether the stub answered a connection request after event `since`."""
+        return any(
+            e.get("src") == "stub" and e.get("type") == "stub_call" and e.get("answer") == "result" and e.get("method") in CONNECTS
+            for e in self.s.events[since:]
+        )
+
+    def press(self, step: str, name: re.Pattern, seconds: float) -> bool:
+        """Click the first visible button or link whose accessible name matches, then wait. False when none does."""
+        found = self.control(name)
+        if found is None:
+            return False
+        frame, element, text = found
+        event = self.s.crawler("wallet_click", step=step, text=text, frame=frame.url[:MAX_URL])
+        try:
+            element.click(timeout=self.left(3))
+        except PlaywrightError as e:
+            event["error"] = _message(e)
+        self.wait(seconds)
+        return True
+
+    def control(self, name: re.Pattern):
+        """(frame, element, text) of the first visible button or link with a matching name that submits no form, the
+        top document first, then the frames in page order."""
+        for frame in self.page.frames:
+            try:
+                controls = frame.get_by_role("button", name=name).or_(frame.get_by_role("link", name=name))
+                for element in controls.filter(visible=True).element_handles():
+                    submits, text = element.evaluate(CONTROL)
+                    if not submits:
+                        return frame, element, text
+            except PlaywrightError:
+                continue  # the frame detached
+        return None
 
     def click(self) -> dict | None:
         docs = self.s.current_docs()

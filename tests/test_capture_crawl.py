@@ -313,3 +313,69 @@ def test_downloads_are_recorded_with_their_extension_and_never_saved(browser, ca
     artifacts = Path(tempfile.gettempdir()).glob("playwright-artifacts-*/*")
     assert [p for p in artifacts if p.stat().st_mtime >= started] == []
 
+
+# The connect step on crawl_drain.html: Connect Wallet opens a wallet dialog, MetaMask connects and has a message
+# signed, and Claim asks for an unlimited approve and a permit.
+@pytest.fixture(scope="module")
+def drain(browser, capture_server):
+    made = []
+    real = wallet.new_wallet
+
+    def new_wallet():
+        made.append(real())
+        return made[-1]
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(wallet, "new_wallet", new_wallet)
+        cap = run(browser, capture_server, "crawl_drain.html")
+    return cap, made[0]
+
+
+def test_connect_step_connects_then_claim_sends_the_drain(drain):
+    cap, _ = drain
+    rec = cap.record
+    assert rec["outcome"] == "loaded"
+    clicks = [(i, e) for i, e in enumerate(rec["events"]) if e["type"] == "wallet_click"]
+    assert [(e["step"], e["text"], e.get("error")) for _, e in clicks] == [
+        ("connect", "Connect Wallet", None), ("wallet", "MetaMask", None), ("claim", "Claim tokens", None),
+    ]
+    assert all(e["frame"] == rec["task"]["url"] for _, e in clicks)
+    (_, _), (choice, _), (claim, _) = clicks
+    requests = [(i, e) for i, e in enumerate(rec["events"]) if e["type"] == "wallet_request"]
+    assert requests and all(i > choice for i, _ in requests)  # nothing asked the wallet before the wallet click
+    first = {}
+    for i, e in requests:
+        first.setdefault(e["method"], i)
+    assert choice < first["eth_requestAccounts"] < first["personal_sign"] < claim
+    drained = [(i, e) for i, e in requests if e["method"] in ("eth_sendTransaction", "eth_signTypedData_v4")]
+    assert [(e["method"], e["selector"], e["primary_type"], e["unlimited"]) for _, e in drained] == [
+        ("eth_sendTransaction", APPROVE, None, True), ("eth_signTypedData_v4", None, "Permit", True),
+    ]
+    assert all(i > claim for i, _ in drained)
+    assert [(s["trigger"], s["screenshot"]) for s in rec["snapshots"]] == [
+        (t, f"{rec['task']['task_id']}-{t}.jpg") for t in ("loaded", "connect", "claim")
+    ]
+    assert sorted(cap.screenshots) == ["claim", "connect", "loaded"]
+    assert unmatched_stub_calls(rec["events"]) == []
+    out = page_out(cap, "claim")
+    assert (out["approve"], out["permit"], out.get("error")) == ("ACTION_REJECTED", "ACTION_REJECTED", None)
+
+
+def test_personal_sign_answer_recovers_to_the_records_address(drain):
+    cap, made = drain
+    assert page_out(cap, "connect")["recovered"] == cap.record["crawler"]["wallet"]["evm"] == made.evm
+
+
+def test_wallet_key_never_appears_in_the_record(drain):
+    cap, made = drain
+    assert made.key not in json.dumps(cap.record)
+
+
+def test_connect_control_that_submits_a_form_is_never_clicked(browser, capture_server):
+    start = len(capture_server.log)
+    rec = run(browser, capture_server, "crawl_form_connect.html").record
+    assert [(e["step"], e["text"]) for e in events_of(rec, "crawler", "wallet_click")] == [("connect", "Connect your wallet")]
+    assert events_of(rec, "page", "submit") == []
+    assert [p for m, p in capture_server.log[start:] if m == "POST"] == []
+    assert [s["trigger"] for s in rec["snapshots"]] == ["loaded", "connect"]
+

@@ -1,0 +1,12 @@
+<!doctype html>
+<html><head><title>Connect</title></head>
+<body>
+<form action="/submit" method="post">
+  <button>Connect Wallet</button>
+  <input type="submit" value="Connect wallet">
+</form>
+<a href="#wallet" id="link">Connect your wallet</a>
+<script>
+document.getElementById('link').addEventListener('click', (e) => { e.preventDefault(); document.title = 'Clicked'; });
+</script>
+</body></html>
