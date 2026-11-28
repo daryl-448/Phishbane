@@ -388,6 +388,29 @@ def test_connect_control_that_submits_a_form_is_never_clicked(browser, capture_s
     assert [s["trigger"] for s in rec["snapshots"]] == ["loaded", "connect"]
 
 
+@pytest.mark.parametrize("name, connects", [
+    ("Connect Wallet", True), ("connect", True), ("Connect to MetaMask", True), ("Disconnect wallet", False),
+    ("Reconnect wallet", False), ("WalletConnect", False), ("Powered by WalletConnect", False),
+])
+def test_connect_name_names_connecting_only(name, connects):
+    assert bool(crawl.CONNECT_NAME.search(name)) is connects
+
+
+def test_scrubber_folds_only_ascii_case_and_takes_a_whole_encoding():
+    scrub = crawl._scrubber([("sister vital", "phrase"), ("abcdefghij@example.com", None)])
+    # Python's full case folding would match İ and ſ to i and s, which the phrase was not chosen to avoid.
+    assert scrub("SİSTEM VİTAMİN ſister") == "SİSTEM VİTAMİN ſister"
+    assert scrub("SISTER Vital") == "[typed] [typed]"
+    assert scrub("q=abcdefghij%40example.com&r=abcdefghij@example.com") == "q=[typed]&r=[typed]"
+
+
+def test_stub_calls_add_no_api_counts(browser, capture_server):
+    cap = run(browser, capture_server, "crawl_stub_only.html", "benign")
+    assert page_out(cap, "loaded") == ["result", "result", 4001, "0x1", "result"]
+    assert len(events_of(cap.record, "stub", "stub_call")) == 5
+    assert events_of(cap.record, "page", "api_first") == []
+
+
 def test_holdings_answers_have_the_shapes_services_send():
     call = lambda method, params: holdings_rpc({"jsonrpc": "2.0", "id": 9, "method": method, "params": params})
     token_balance = "0x" + f"{1000 * 10**18:064x}"

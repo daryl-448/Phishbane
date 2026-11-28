@@ -1,0 +1,18 @@
+<!doctype html>
+<html><head><title>Stub only</title></head>
+<body>
+<pre id="out"></pre>
+<script>
+// A page that calls only the stub wallet, so the instrument counts no API.
+(async () => {
+  const eth = window.ethereum, out = [];
+  const settle = (p) => p.then(() => 'result', (e) => e.code);
+  out.push(await settle(eth.request({ method: 'eth_requestAccounts' })));
+  out.push(await settle(eth.request({ method: 'personal_sign', params: ['0x68656c6c6f20776f726c64', eth.selectedAddress] })));
+  out.push(await settle(eth.request({ method: 'eth_sendTransaction', params: [{ to: eth.selectedAddress }] })));
+  out.push(await new Promise((resolve) => eth.sendAsync({ id: 1, jsonrpc: '2.0', method: 'eth_chainId' }, (e, r) => resolve(r.result))));
+  out.push(await settle(window.solana.connect()));
+  document.getElementById('out').textContent = JSON.stringify(out);
+})();
+</script>
+</body></html>

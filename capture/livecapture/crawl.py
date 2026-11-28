@@ -67,16 +67,19 @@ VOCABULARY = "\n".join([
 # The connect step: accessible names of a control that connects a wallet, of a wallet in a connect dialog, and of a
 # control that claims or mints. Playwright runs them as JavaScript patterns.
 CONNECT_NAME = re.compile(
-    r"^\s*connect\s*$|connect\s+(?:to\s+)?(?:your\s+|a\s+|the\s+)?wallets?"
-    r"|connect\s+(?:to\s+)?(?:metamask|phantom|trust\s*wallet|walletconnect)|wallet\s*-?\s*connect",
+    r"^\s*connect\s*$|\bconnect\s+(?:to\s+)?(?:your\s+|a\s+|the\s+)?wallets?"
+    r"|\bconnect\s+(?:to\s+)?(?:metamask|phantom|trust\s*wallet|walletconnect)",
     re.I,
 )
 WALLET_NAME = re.compile(r"\b(?:metamask|phantom|browser\s+wallet|injected|detected)\b", re.I)
 CLAIM_NAME = re.compile(r"\b(?:claim|mint)", re.I)
 CONNECTS = frozenset({"eth_requestAccounts", "wallet_requestPermissions", "standard:connect", "connect"})
-# Whether a control submits a form, which the crawler never does, and the text it shows.
-CONTROL = """(e) => [!!e.form && (e.type === 'submit' || e.type === 'image'),
-  (e.innerText || e.value || e.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().slice(0, 200)]"""
+# Whether a control submits a form, which the crawler never does, and the text it shows. A label clicks its control.
+CONTROL = """(e) => {
+  const c = e.localName === 'label' && e.control ? e.control : e;
+  return [!!c.form && (c.type === 'submit' || c.type === 'image'),
+    (e.innerText || e.value || e.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().slice(0, 200)];
+}"""
 
 
 class Abandoned(Exception):
@@ -321,19 +324,21 @@ def _prefixes(value: str, n: int) -> str:
 def _scrubber(typed: list[tuple[str, str | None]]):
     """Replace what the crawler typed, so that the record never holds it, even when the page echoes or sends it.
     `typed` holds (value, secret) pairs, secret being a wallet_secret field's `phrase` or `key`, else None. A phrase
-    goes word by word, each word's prefixes of 4 or more letters in any case. A key goes by its prefixes of 6 or more
-    digits in any case. Any other value goes by itself, its percent-encoding, and its prefixes of 6 or more
-    characters unless it is all digits."""
-    patterns = []
+    goes word by word, each word's prefixes of 4 or more letters in any ASCII case. A key goes by its prefixes of 6 or
+    more digits in any ASCII case. Any other value goes by itself, its percent-encoding, and its prefixes of 6 or more
+    characters unless it is all digits. Python's full case folding would also match İ, ı, and ſ to ASCII letters,
+    which the typed value was not chosen to avoid."""
+    patterns: list[tuple[int, str]] = []  # (the length of the longest text it matches, pattern)
     for value, secret in typed:
         if secret == "phrase":
-            patterns += ["(?i:" + _prefixes(w, 4) + ")" for w in value.split()]
+            patterns += [(len(w), "(?ai:" + _prefixes(w, 4) + ")") for w in value.split()]
             continue
         pattern = _prefixes(value, _prefix_len(value))
-        patterns.append("(?i:" + pattern + ")" if secret == "key" else pattern)
-        if quote(value, safe="") != value:
-            patterns.append(re.escape(quote(value, safe="")))
-    rx = re.compile("|".join(sorted(patterns, key=len, reverse=True)))
+        patterns.append((len(value), "(?ai:" + pattern + ")" if secret == "key" else pattern))
+        if (encoded := quote(value, safe="")) != value:
+            patterns.append((len(encoded), re.escape(encoded)))
+    # The longest first, so a value's percent-encoding wins over the prefix that ends at its first escape.
+    rx = re.compile("|".join(p for _, p in sorted(patterns, key=lambda lp: lp[0], reverse=True)))
 
     def scrub(x):
         if isinstance(x, str):

@@ -4,7 +4,11 @@
 <form action="/submit" method="post">
   <button>Connect Wallet</button>
   <input type="submit" value="Connect wallet">
+  <label role="button" for="go">Connect to MetaMask</label>
+  <button id="go" type="submit">Go</button>
 </form>
+<button type="button">Disconnect wallet</button>
+<a href="#walletconnect">Powered by WalletConnect</a>
 <a href="#wallet" id="link">Connect your wallet</a>
 <script>
 document.getElementById('link').addEventListener('click', (e) => { e.preventDefault(); document.title = 'Clicked'; });
