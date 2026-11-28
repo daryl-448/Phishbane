@@ -206,7 +206,21 @@ def test_holdings_keeps_the_24_hours_from_the_first_capture(tmp_path):
 
 def test_holdings_of_an_empty_pull_has_no_window(tmp_path):
     report = cr.holdings(tmp_path)
-    assert report["window"] is None and report["pick"] == "split"
+    assert report["window"] is None and report["complete"] is False and report["pick"] == "split"
+
+
+def test_holdings_are_complete_once_the_pull_holds_a_capture_that_started_at_the_windows_end(tmp_path):
+    start, hour = cr.epoch_ms("2026-11-29T10:00:00Z"), 3_600_000
+    for i in range(10):
+        write(tmp_path, wallet_record(f"fake{i}", "phish", True, ["eth_sendTransaction"], started=start + i))
+        write(tmp_path, wallet_record(f"empty{i}", "phish", False, [], started=start + 23 * hour + i))
+    write(tmp_path, wallet_record("edge", "benign", False, [], started=start + 24 * hour - 1))
+    report = cr.holdings(tmp_path)
+    # The pick of a window still running is computed, and marked incomplete.
+    assert (report["complete"], report["pick"]) == (False, "fake")
+    write(tmp_path, wallet_record("after", "benign", False, [], started=start + 24 * hour))
+    report = cr.holdings(tmp_path)
+    assert (report["complete"], report["pick"], report["arms"]["benign"]["empty"]["captures"]) == (True, "fake", 1)
 
 
 def test_holdings_pass_over_page_events_a_page_could_forge_without_a_type_a_source_or_a_method_name(tmp_path):

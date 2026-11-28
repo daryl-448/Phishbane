@@ -239,12 +239,14 @@ def holdings(root: Path) -> dict:
     at the end of its steps, so a drainer that times out during the claim step would otherwise drop out. For phish,
     fake - empty with Newcombe's interval, and the pick: fake when the interval is above zero, empty when it is below,
     and split otherwise. `reaching` lists each phish capture that reaches, by registered domain, so that one kit on
-    many domains shows."""
+    many domains shows. `complete` is true once the pull holds a capture that started at or after the window's end, so
+    a pick from a window still running says so."""
     start = first_start(root)
+    end = None if start is None else start + PILOT_MS
     tally = {label: {arm: {"outcomes": Counter(), "reached": 0} for arm in ("empty", "fake")}
              for label in ("phish", "benign")}
     reaching = []
-    for p in [] if start is None else capture_paths(root, start, start + PILOT_MS):
+    for p in [] if start is None else capture_paths(root, start, end):
         rec = read(p)
         label, arm = rec["task"]["label"], "fake" if rec["crawler"]["wallet"]["fake_holdings"] else "empty"
         c = tally[label][arm]
@@ -262,7 +264,8 @@ def holdings(root: Path) -> dict:
                 "reached": c["reached"], "share": c["reached"] / n if n else None, "wilson95": wilson(c["reached"], n)}
 
     report = {
-        "window": None if start is None else {"start": iso(start), "end": iso(start + PILOT_MS)},
+        "window": None if start is None else {"start": iso(start), "end": iso(end)},
+        "complete": start is not None and bool(capture_paths(root, end)),
         "arms": {label: {arm: arm_report(c) for arm, c in arms.items()} for label, arms in tally.items()},
         "phish_fake_minus_empty": None,
         "pick": "split",
