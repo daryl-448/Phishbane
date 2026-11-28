@@ -373,6 +373,12 @@ def test_wallet_key_never_appears_in_the_record(drain):
     assert made.key not in json.dumps(cap.record)
 
 
+def test_wallet_captures_ask_no_host_but_the_test_server(methods, drain, capture_server):
+    # No test blocks the network, so this checks that the wallet fixtures never reach for it.
+    for rec in (methods, drain[0].record):
+        assert {urlsplit(r["url"]).netloc for r in rec["requests"]} == {urlsplit(capture_server.url).netloc}
+
+
 def test_connect_control_that_submits_a_form_is_never_clicked(browser, capture_server):
     start = len(capture_server.log)
     rec = run(browser, capture_server, "crawl_form_connect.html").record
