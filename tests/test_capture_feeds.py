@@ -1,5 +1,6 @@
 import gzip
 import json
+import logging
 import random
 import threading
 import time
@@ -394,6 +395,28 @@ def test_chainpatrol_dates_are_utc_days():
     evening = datetime(2026, 11, 28, 23, 30, tzinfo=timezone(timedelta(hours=-5)))
     PHISH_FEEDS["chainpatrol"].download(get, key="fake-key", now=evening, wait=lambda s: None)
     assert {(b["startDate"], b["endDate"]) for b in bodies} == {("2026-11-26", "2026-11-30")}
+
+
+def test_chainpatrol_logs_the_pages_and_assets_of_each_type_on_each_sweep(caplog):
+    pages = {
+        ("URL", None): ([chainpatrol_asset(1, "URL", "a.test", "2026-11-28T11:00:00.000Z"),
+                         chainpatrol_asset(2, "URL", "old.test", "2023-11-01T21:34:16.696Z")], "p2"),
+        ("URL", "p2"): ([chainpatrol_asset(3, "URL", "b.test", "2026-11-28T11:00:00.000Z")], "p3"),
+        ("URL", "p3"): ([], None),
+        ("PAGE", None): ([chainpatrol_asset(4, "PAGE", "c.test/claim", "2026-11-28T11:00:00.000Z")], None),
+    }
+
+    def get(url, data=None, headers=None, timeout=30, deadline=300):
+        body = json.loads(data)
+        assets, cursor = pages[(body["type"], body.get("next_page"))]
+        return json.dumps({"assets": assets, "next_page": cursor}).encode()
+
+    with caplog.at_level(logging.INFO, logger="livecapture"):
+        PHISH_FEEDS["chainpatrol"].download(get, key="fake-key", now=CHAINPATROL_NOW, wait=lambda s: None)
+    assert [(r.name, r.levelno, r.getMessage()) for r in caplog.records] == [
+        ("livecapture", logging.INFO, "chainpatrol URL sweep: pages 3, assets 3"),
+        ("livecapture", logging.INFO, "chainpatrol PAGE sweep: pages 1, assets 1"),
+    ]
 
 
 def test_chainpatrol_download_stops_on_a_repeated_cursor():

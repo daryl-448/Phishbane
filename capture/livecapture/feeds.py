@@ -8,6 +8,7 @@ import gzip
 import io
 import itertools
 import json
+import logging
 import os
 import random
 import re
@@ -22,6 +23,8 @@ from pathlib import Path
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import tldextract
+
+log = logging.getLogger("livecapture")
 
 POLL_S = 300
 TRANCO_LIST = "GQ9JK"
@@ -210,7 +213,7 @@ def download_chainpatrol(
         return left
 
     for kind in ("URL", "PAGE"):
-        cursor, seen = None, set()
+        cursor, seen, listed = None, set(), 0
         while True:
             if not first:
                 wait(CHAINPATROL_WAIT_S)
@@ -222,6 +225,7 @@ def download_chainpatrol(
                 headers={"X-API-KEY": key, "Content-Type": "application/json"}, timeout=bound, deadline=bound,
             ))
             time_left()  # an answer that ends past the budget fails the sweep too
+            listed += len(page["assets"])
             assets += [{k: a.get(k) for k in ("id", "type", "content", "blockedAt", "livenessStatus")}
                        for a in page["assets"] if recent(a)]
             if (cursor := page["next_page"]) is None:
@@ -231,6 +235,8 @@ def download_chainpatrol(
             seen.add(cursor)
             if len(seen) == CHAINPATROL_MAX_PAGES:
                 raise ValueError(f"ChainPatrol has more than {CHAINPATROL_MAX_PAGES} pages of {kind} assets")
+        # So that a sweep's growth toward CHAINPATROL_MAX_PAGES shows in the journal before it fails a poll.
+        log.info("chainpatrol %s sweep: pages %d, assets %d", kind, len(seen) + 1, listed)
     return json.dumps(assets).encode()
 
 
