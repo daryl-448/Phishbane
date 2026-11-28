@@ -94,7 +94,7 @@ A credential field is an `input` of one of five kinds. A `textarea` can be a `wa
 | `task_id` | str | The first 16 hex characters of the SHA-256 of `url` |
 | `url` | str | The URL to load |
 | `label` | str | `phish` or `benign`. A phish label is the feed's claim, not a checked label. |
-| `source` | str | The first source that listed the URL. Phish sources are `openphish`, `phishunt`, and `certpl`, and in version 2 also `metamask`, `seal_domain`, `seal_url`, `phishdestroy`, and `esma_ncasp`. Benign sources are `tranco`, and in version 2 also `defillama`, `coingecko`, and `esma_casps`. A derived benign task keeps its homepage's source. Records from U4's first day can also have `urlscan` or `manual`. |
+| `source` | str | The first source that listed the URL. Phish sources are `openphish`, `phishunt`, and `certpl`, and in version 2 also `metamask`, `seal_domain`, `seal_url`, `phishdestroy`, `esma_ncasp`, and `chainpatrol`. Benign sources are `tranco`, and in version 2 also `defillama`, `coingecko`, and `esma_casps`. A derived benign task keeps its homepage's source. Records from U4's first day can also have `urlscan` or `manual`. |
 | `kind` | str | `feed` for phish. `home`, `deep`, `login`, or `notfound` for benign. |
 | `listed_at` | float | Epoch ms when a poll first saw the URL, or when the crawler made the task |
 | `rank` | int or null | The Tranco rank of the benign site, null for the other lists |
