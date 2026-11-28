@@ -41,8 +41,10 @@ case ${1:-} in
 deploy)
 	key=
 	if [[ $LIVECAPTURE_ARGS == *chainpatrol* ]]; then
-		# Read from the line, not by sourcing .env, so nothing else in the file runs or is set.
-		key=$(sed -n 's/^CHAIN_PATROL_API=//p' "$ROOT/.env" 2>/dev/null | tr -d ' \t"'\''\r' | tail -n 1) || true
+		# Read from the line, not by sourcing .env, so nothing else in the file runs or is set. The value ends at the
+		# first whitespace or `#`, so a quoted value with a space in it is not read whole.
+		key=$(sed -En 's/^(export[[:space:]]+)?CHAIN_PATROL_API=[[:space:]]*([^[:space:]#]*).*/\2/p' "$ROOT/.env" 2>/dev/null |
+			tr -d '"'\''\r' | tail -n 1) || true
 		if [ -z "$key" ]; then
 			echo "ctl.sh: $target runs the chainpatrol feed, and $ROOT/.env sets no CHAIN_PATROL_API" >&2
 			exit 1

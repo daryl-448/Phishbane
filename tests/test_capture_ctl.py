@@ -218,6 +218,17 @@ def test_the_pilot_deploy_sends_the_key_on_stdin_only(ctl):
     assert [c["argv"][-1] for c in calls if c["cmd"] == "rsync"] == [f"{PILOT}:/opt/anti-phish/capture/"]
 
 
+@pytest.mark.parametrize("line", [
+    f"export CHAIN_PATROL_API={KEY}\n", f"CHAIN_PATROL_API={KEY} # from email\n",
+    f'export\tCHAIN_PATROL_API="{KEY}"\t# from email\r\n', f"CHAIN_PATROL_API='{KEY}'#note\n",
+])
+def test_the_pilot_deploy_reads_an_exported_key_and_drops_an_inline_comment(ctl, line):
+    (ctl.root / ".env").write_text(f"OTHER=1\n{line}")
+    out, calls = ctl.run("c5-pilot", "deploy")
+    assert out.returncode == 0, out.stderr
+    assert [c["stdin"] for c in calls if "CHAIN_PATROL_API" in c["stdin"]] == [f"CHAIN_PATROL_API={KEY}\n"]
+
+
 def test_a_deploy_uploads_the_tranco_list_only_to_a_target_that_reads_it(ctl):
     (ctl.root / ".env").write_text(f"CHAIN_PATROL_API={KEY}\n")
     no_files = {"SHIM_NO_FILES": "1"}
