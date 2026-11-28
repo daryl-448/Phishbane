@@ -252,3 +252,19 @@ def test_holdings_lists_each_reaching_phish_capture_by_registered_domain(tmp_pat
         {"url": "https://www.kit-two.co.uk/", "domain": "kit-two.co.uk", "arm": "empty", "outcome": "loaded",
          "methods": ["wallet_sendCalls"]},
     ]
+
+
+def test_holdings_count_each_arms_captures_by_source_whatever_their_outcome(tmp_path):
+    for task_id, label, fake, source, outcome in [
+        ("a", "phish", True, "metamask", "loaded"), ("b", "phish", True, "chainpatrol", "timeout"),
+        ("c", "phish", True, "chainpatrol", "nav_error"), ("d", "phish", False, "seal_url", "loaded"),
+        ("e", "benign", False, "defillama", "loaded"),
+    ]:
+        rec = wallet_record(task_id, label, fake, [], outcome=outcome)
+        rec["task"]["source"] = source
+        write(tmp_path, rec)
+    arms = cr.holdings(tmp_path)["arms"]
+    assert {(label, arm): a["sources"] for label, by_arm in arms.items() for arm, a in by_arm.items()} == {
+        ("phish", "fake"): {"chainpatrol": 2, "metamask": 1}, ("phish", "empty"): {"seal_url": 1},
+        ("benign", "fake"): {}, ("benign", "empty"): {"defillama": 1},
+    }
