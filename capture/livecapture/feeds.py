@@ -40,13 +40,16 @@ CHAINPATROL_WINDOW = timedelta(hours=48)
 CHAINPATROL_MAX_PAGES = 50
 CHAINPATROL_BUDGET_S = 120
 CHAINPATROL_REQUEST_S = 30
-# Block explorers, app stores, and download portals, by registered domain or by host. ChainPatrol blocks pages there,
-# such as a scam token's explorer page or a fake wallet's store page, but the page the crawler would load is not the
-# scammer's.
+# Block explorers, token trackers, app and extension stores, and download portals, by registered domain or by host.
+# ChainPatrol blocks pages there, such as a scam token's explorer page or a fake wallet's store page, but the page the
+# crawler would load is not the scammer's. A store on a domain that also hosts other pages, such as google.com, is
+# listed by its host, so that a scam on sites.google.com stays in.
 LISTING_SITES = frozenset({
     "oklink.com", "blockscout.com", "etherscan.io", "bscscan.com", "polygonscan.com", "arbiscan.io", "basescan.org",
-    "solscan.io", "tronscan.org", "coinmarketcap.com", "coingecko.com", "apkmirror.com", "apkpure.com", "apkpure.net",
-    "apkbog.com", "uptodown.com", "appbrain.com", "play.google.com", "apps.apple.com", "download.it", "memuplay.com",
+    "solscan.io", "tronscan.org", "explorer.solana.com", "coinmarketcap.com", "coingecko.com", "dexscreener.com",
+    "debank.com", "apkmirror.com", "apkpure.com", "apkpure.net", "apkbog.com", "uptodown.com", "appbrain.com",
+    "play.google.com", "apps.apple.com", "itunes.apple.com", "chromewebstore.google.com", "chrome.google.com",
+    "addons.mozilla.org", "microsoftedge.microsoft.com", "download.it", "memuplay.com",
 })
 
 # Bundled suffix snapshot, no network, private suffixes included (as in antiphish/views.py).

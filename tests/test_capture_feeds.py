@@ -503,3 +503,15 @@ def test_chainpatrol_skips_a_listing_host_written_with_a_trailing_dot():
         {"id": 4, "type": "PAGE", "content": "drain.test./claim"},
     ])
     assert PHISH_FEEDS["chainpatrol"].parse(saved) == ["https://drain.test./claim"]
+
+
+def test_chainpatrol_skips_extension_stores_and_trackers_by_host_and_keeps_other_hosts_on_their_domains():
+    listings = [
+        "chromewebstore.google.com/detail/fake-wallet/abc", "chrome.google.com/webstore/detail/fake-wallet/abc",
+        "addons.mozilla.org/en-US/firefox/addon/fake-wallet/", "microsoftedge.microsoft.com/addons/detail/fake/abc",
+        "itunes.apple.com/us/app/fake-wallet/id1", "explorer.solana.com/address/S", "dexscreener.com/solana/S",
+        "io.dexscreener.com/token/S", "debank.com/profile/0xaa",
+    ]
+    kept = ["sites.google.com/view/claim/home", "docs.google.com/forms/d/e/x/viewform", "solana.com/claim"]
+    saved = json.dumps([{"id": i, "type": "PAGE", "content": c} for i, c in enumerate(listings + kept)])
+    assert PHISH_FEEDS["chainpatrol"].parse(saved) == [f"https://{c}" for c in kept]
