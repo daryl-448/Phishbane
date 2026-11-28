@@ -36,6 +36,9 @@ COINGECKO_WAIT_S = 5
 CHAINPATROL_URL = "https://app.chainpatrol.io/api/v2/asset/list"
 CHAINPATROL_WAIT_S = 0.25  # its docs allow 5 paginated requests per second
 CHAINPATROL_WINDOW = timedelta(hours=48)
+# A sweep that runs past either limit fails the poll, so it cannot hold up the capture loop for long.
+CHAINPATROL_MAX_PAGES = 50
+CHAINPATROL_BUDGET_S = 120
 # Block explorers and app stores, by registered domain or by host. ChainPatrol blocks pages there, such as a scam
 # token's explorer page or a fake wallet's store page, but the page the crawler would load is not the scammer's.
 LISTING_SITES = frozenset({
@@ -149,7 +152,8 @@ def parse_chainpatrol(text: str) -> list[str]:
 
 
 def download_chainpatrol(
-    get: Callable[..., bytes], *, key: str, now: datetime | None = None, wait: Callable[[float], None] = time.sleep
+    get: Callable[..., bytes], *, key: str, now: datetime | None = None, wait: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
 ) -> bytes:
     """The URL and PAGE assets that ChainPatrol blocked in the 48 h before now, as a JSON list of each one's id, type,
     content, blockedAt, and livenessStatus. The API filters by the UTC day of updatedAt, which ChainPatrol bumps when
@@ -165,13 +169,15 @@ def download_chainpatrol(
         except (KeyError, TypeError, ValueError):
             return False
 
-    assets, first = [], True
+    assets, first, started = [], True, clock()
     for kind in ("URL", "PAGE"):
         cursor, seen = None, set()
         while True:
             if not first:
                 wait(CHAINPATROL_WAIT_S)
             first = False
+            if clock() - started > CHAINPATROL_BUDGET_S:
+                raise TimeoutError(f"ChainPatrol's sweep ran past {CHAINPATROL_BUDGET_S} s")
             body = window | {"type": kind} | ({} if cursor is None else {"next_page": cursor})
             page = json.loads(get(
                 CHAINPATROL_URL, data=json.dumps(body).encode(),
@@ -179,11 +185,13 @@ def download_chainpatrol(
             ))
             assets += [{k: a.get(k) for k in ("id", "type", "content", "blockedAt", "livenessStatus")}
                        for a in page["assets"] if recent(a)]
-            if (cursor := page.get("next_page")) is None:
+            if (cursor := page["next_page"]) is None:
                 break
             if cursor in seen:
                 raise ValueError(f"ChainPatrol gave page {cursor} twice")
             seen.add(cursor)
+            if len(seen) == CHAINPATROL_MAX_PAGES:
+                raise ValueError(f"ChainPatrol has more than {CHAINPATROL_MAX_PAGES} pages of {kind} assets")
     return json.dumps(assets).encode()
 
 

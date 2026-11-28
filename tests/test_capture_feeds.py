@@ -361,6 +361,41 @@ def test_chainpatrol_download_stops_on_a_repeated_cursor():
         PHISH_FEEDS["chainpatrol"].download(get, key="fake-key", now=CHAINPATROL_NOW, wait=lambda s: None)
 
 
+def endless_pages():
+    """A get whose every answer names a new next page, and the bodies it was sent."""
+    asked = []
+
+    def get(url, data=None, headers=None, timeout=30):
+        asked.append(json.loads(data))
+        assert len(asked) <= 60, "the sweep did not stop"
+        return json.dumps({"assets": [], "next_page": str(len(asked))}).encode()
+
+    return get, asked
+
+
+def test_chainpatrol_download_fails_after_50_pages_of_one_type():
+    get, asked = endless_pages()
+    with pytest.raises(ValueError):
+        PHISH_FEEDS["chainpatrol"].download(get, key="fake-key", now=CHAINPATROL_NOW, wait=lambda s: None)
+    assert len(asked) == 50 and {b["type"] for b in asked} == {"URL"}
+
+
+def test_chainpatrol_download_fails_once_the_sweep_has_run_120_s_before_a_request():
+    get, asked = endless_pages()
+    clock = iter([0.0, 0.0, 60.0, 120.0, 120.5]).__next__
+    with pytest.raises(TimeoutError):
+        PHISH_FEEDS["chainpatrol"].download(get, key="fake-key", now=CHAINPATROL_NOW, wait=lambda s: None, clock=clock)
+    assert len(asked) == 3
+
+
+def test_chainpatrol_download_fails_on_a_page_without_next_page():
+    def get(url, data=None, headers=None, timeout=30):
+        return json.dumps({"assets": []}).encode()
+
+    with pytest.raises(KeyError):
+        PHISH_FEEDS["chainpatrol"].download(get, key="fake-key", now=CHAINPATROL_NOW, wait=lambda s: None)
+
+
 def test_chainpatrol_gives_each_site_and_page_once_without_listing_pages():
     saved = json.dumps([
         {"id": 1, "type": "URL", "content": "sample-48.test"},
