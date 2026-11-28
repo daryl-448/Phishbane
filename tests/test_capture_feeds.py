@@ -493,3 +493,13 @@ def test_chainpatrol_drops_a_page_whose_host_is_a_pattern_and_reads_a_scheme_in_
         {"id": 3, "type": "PAGE", "content": "Http://plain.test/x"},
     ])
     assert PHISH_FEEDS["chainpatrol"].parse(saved) == ["https://evil.test/claim", "http://plain.test/x"]
+
+
+def test_chainpatrol_skips_a_listing_host_written_with_a_trailing_dot():
+    saved = json.dumps([
+        {"id": 1, "type": "PAGE", "content": "play.google.com./store/apps/details?id=com.fake.wallet"},
+        {"id": 2, "type": "PAGE", "content": "https://apps.apple.com./us/app/fake-wallet/id1"},
+        {"id": 3, "type": "PAGE", "content": "etherscan.io./address/0xaa"},
+        {"id": 4, "type": "PAGE", "content": "drain.test./claim"},
+    ])
+    assert PHISH_FEEDS["chainpatrol"].parse(saved) == ["https://drain.test./claim"]

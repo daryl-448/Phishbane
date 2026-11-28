@@ -169,7 +169,7 @@ def parse_chainpatrol(text: str) -> list[str]:
     must be a host name too. Pages on the listing sites are left out."""
     urls = (_chainpatrol_url(a) for a in json.loads(text))
     return list(dict.fromkeys(
-        u for u in urls if u and site(u) not in LISTING_SITES and urlsplit(u).hostname not in LISTING_SITES
+        u for u in urls if u and site(u) not in LISTING_SITES and urlsplit(u).hostname.rstrip(".") not in LISTING_SITES
     ))
 
 
