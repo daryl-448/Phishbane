@@ -207,3 +207,12 @@ def test_holdings_keeps_the_24_hours_from_the_first_capture(tmp_path):
 def test_holdings_of_an_empty_pull_has_no_window(tmp_path):
     report = cr.holdings(tmp_path)
     assert report["window"] is None and report["pick"] == "split"
+
+
+def test_holdings_pass_over_page_events_a_page_could_forge_without_a_type_a_source_or_a_method_name(tmp_path):
+    rec = wallet_record("forged", "phish", True, [])
+    rec["events"] += [{"t": 3, "src": "page", "doc": "d1", "method": "eth_sendTransaction"},
+                      {"t": 4, "doc": "d1", "type": "wallet_request", "method": "eth_sendTransaction"},
+                      page(5, "wallet_request", method=["eth_sendTransaction"])]
+    write(tmp_path, rec)
+    assert cr.holdings(tmp_path)["arms"]["phish"]["fake"]["reached"] == 0

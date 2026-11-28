@@ -220,7 +220,9 @@ REACH_METHODS = frozenset({
 
 
 def reaches(rec: dict) -> bool:
-    return any(e["src"] == "page" and e["type"] == "wallet_request" and e.get("method") in REACH_METHODS for e in rec["events"])
+    """A page can write an event of any shape, so each field is read as optional and the method must be a name."""
+    return any(e.get("src") == "page" and e.get("type") == "wallet_request" and isinstance(e.get("method"), str)
+               and e["method"] in REACH_METHODS for e in rec["events"])
 
 
 PILOT_MS = 24 * 3_600_000
