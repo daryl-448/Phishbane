@@ -53,7 +53,7 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     # Out of the environment first, so neither Playwright's driver nor Chromium inherits the key.
-    key = os.environ.pop(CHAINPATROL_KEY_VAR, None)
+    key = (os.environ.pop(CHAINPATROL_KEY_VAR, None) or "").strip()
     cli = parser()
     args = cli.parse_args(argv)
     if args.command == "run" and "chainpatrol" in args.feeds:

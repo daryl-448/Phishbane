@@ -347,7 +347,7 @@ def test_chainpatrol_needs_its_key_which_reaches_only_the_feed(tmp_path, monkeyp
     runs = []
     monkeypatch.setattr(service, "serve", lambda data, **kwargs: runs.append((os.environ.get("CHAIN_PATROL_API"), kwargs)) or 0)
     run = ["run", "--data", str(tmp_path), "--feeds", "metamask,chainpatrol", "--benign", ""]
-    for missing in (None, ""):
+    for missing in (None, "", " \t\n"):
         if missing is None:
             monkeypatch.delenv("CHAIN_PATROL_API", raising=False)
         else:
@@ -356,7 +356,7 @@ def test_chainpatrol_needs_its_key_which_reaches_only_the_feed(tmp_path, monkeyp
             cli.main(run)
         assert exit.value.code == 2 and "CHAIN_PATROL_API" in capsys.readouterr().err and runs == []
 
-    monkeypatch.setenv("CHAIN_PATROL_API", "fake-key")
+    monkeypatch.setenv("CHAIN_PATROL_API", " fake-key\n")
     assert cli.main(run) == 0
     key_in_environment, kwargs = runs.pop()
     assert key_in_environment is None and "CHAIN_PATROL_API" not in os.environ
