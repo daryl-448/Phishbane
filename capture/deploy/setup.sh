@@ -44,8 +44,12 @@ fi
 id capture >/dev/null 2>&1 || useradd --system --home-dir "$HOME_DIR" --create-home --shell /usr/sbin/nologin capture
 install -d -o capture -g capture "$HOME_DIR" /srv/capture "$DATA" "$DATA/feeds" "$DATA/feeds/tranco"
 
-# Playwright's bundled Node needs libatomic, which the minimal Ubuntu image lacks.
-dpkg -s libatomic1 >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y -q libatomic1
+# Playwright's bundled Node needs libatomic, which the minimal Ubuntu image lacks. A fresh droplet's package lists can
+# be empty or stale.
+if ! dpkg -s libatomic1 >/dev/null 2>&1; then
+	apt-get update -q
+	DEBIAN_FRONTEND=noninteractive apt-get install -y -q libatomic1
+fi
 
 env "${ENVS[@]}" /usr/local/bin/uv sync --frozen --no-dev --project "$CODE"
 env "${ENVS[@]}" DEBIAN_FRONTEND=noninteractive /opt/anti-phish/venv/bin/playwright install-deps chromium
