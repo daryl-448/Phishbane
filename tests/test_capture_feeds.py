@@ -260,6 +260,40 @@ def test_fetch_gets_or_posts_with_its_user_agent(echo_server):
     assert posted["headers"]["user-agent"] == "livecapture/0.1"
 
 
+@pytest.fixture
+def redirect_server(echo_server):
+    """A server that answers 302 to the echo server, and the headers of each request it got."""
+    seen = []
+
+    class Redirect(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def answer(self):
+            seen.append({k.lower(): v for k, v in self.headers.items()})
+            self.rfile.read(int(self.headers.get("content-length") or 0))
+            self.send_response(302)
+            self.send_header("Location", f"{echo_server}/moved")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_GET = do_POST = answer
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}", seen
+    server.shutdown()
+
+
+def test_fetch_sends_the_callers_headers_to_the_url_and_not_across_a_redirect(redirect_server):
+    url, first = redirect_server
+    headers = {"X-API-KEY": "fake-key", "Content-Type": "application/json"}
+    moved = json.loads(fetch(f"{url}/api", data=b'{"a": 1}', headers=headers))
+    assert [(h["x-api-key"], h["content-type"], h["user-agent"]) for h in first] == [("fake-key", "application/json", "livecapture/0.1")]
+    assert moved["path"] == "/moved" and moved["headers"]["user-agent"] == "livecapture/0.1"
+    assert "x-api-key" not in moved["headers"]
+
+
 CHAINPATROL_NOW = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
 
 

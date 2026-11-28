@@ -57,8 +57,11 @@ _BANK = re.compile(r"bank|sparkasse|volksbank|raiffeisen", re.IGNORECASE)
 def fetch(
     url: str, timeout: float = 30, limit: int = 64 << 20, data: bytes | None = None, headers: dict[str, str] | None = None
 ) -> bytes:
-    """GET the URL, or POST `data` when it is given."""
-    req = urllib.request.Request(url, data=data, headers={"User-Agent": USER_AGENT, **(headers or {})})
+    """GET the URL, or POST `data` when it is given. The caller's headers, such as an API key, go to this URL only:
+    urllib drops them when it follows a redirect."""
+    req = urllib.request.Request(url, data=data, headers={"User-Agent": USER_AGENT})
+    for name, value in (headers or {}).items():
+        req.add_unredirected_header(name, value)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read(limit)
 
