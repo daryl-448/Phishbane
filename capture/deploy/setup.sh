@@ -71,7 +71,6 @@ if [ -f "$CODE/deploy/tranco-GQ9JK.csv" ] && [ ! -f "$DATA/feeds/tranco/GQ9JK.cs
 fi
 rm -f "$CODE/deploy/tranco-GQ9JK.csv"
 
-# The unit reads the target's data folder and run arguments from run.env, and ctl.sh writes secrets.env.
 install -d -m 700 /etc/livecapture
 install -m 644 "$CODE/deploy/$TARGET.env" /etc/livecapture/run.env
 install -m 644 "$CODE/deploy/livecapture.service" /etc/systemd/system/livecapture.service

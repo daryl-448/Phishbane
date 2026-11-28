@@ -22,13 +22,11 @@ PY = (
     " /opt/anti-phish/venv/bin/python -m livecapture"
 )
 KEY = "fake-key-0123"
-# Logs its name, argv, stdin, and environment as one JSON line, and succeeds.
 SHIM = """#!{python}
 import json, os, sys
 with open(os.environ["SHIM_LOG"], "a") as f:
     f.write(json.dumps({{"cmd": {name!r}, "argv": sys.argv[1:], "stdin": sys.stdin.read(), "env": dict(os.environ)}}) + "\\n")
 """
-# The real date, at SHIM_NOW unless it is asked to read a date.
 DATE = """#!{python}
 import os, sys
 args = sys.argv[1:]
@@ -98,7 +96,6 @@ def test_every_target_has_its_own_pull_folder_a_data_folder_the_unit_can_write_a
         # systemd splits an unbraced $LIVECAPTURE_ARGS at whitespace.
         run = cli.parser().parse_args(["run", "--data", "/x", *args.split()])
         assert run.command == "run", target.name
-    # A pull into another target's folder would overwrite its task table and mix the two capture sets.
     assert not [(a, b) for a in pulls for b in pulls if a is not b and a.is_relative_to(b)]
 
 

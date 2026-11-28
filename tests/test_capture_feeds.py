@@ -233,8 +233,6 @@ def test_by_site_keeps_one_home_per_registered_domain_not_yet_held():
 
 @pytest.fixture
 def echo_server():
-    """A local server that answers each request with its method, path, headers (names in lower case), and body as JSON."""
-
     class Echo(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -316,7 +314,7 @@ def test_chainpatrol_dates_are_utc_days():
         bodies.append(json.loads(data))
         return json.dumps({"assets": [], "next_page": None}).encode()
 
-    evening = datetime(2026, 11, 28, 23, 30, tzinfo=timezone(timedelta(hours=-5)))  # 04:30 UTC on 29 November
+    evening = datetime(2026, 11, 28, 23, 30, tzinfo=timezone(timedelta(hours=-5)))
     PHISH_FEEDS["chainpatrol"].download(get, key="fake-key", now=evening, wait=lambda s: None)
     assert {(b["startDate"], b["endDate"]) for b in bodies} == {("2026-11-27", "2026-11-29")}
 

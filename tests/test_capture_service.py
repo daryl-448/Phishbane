@@ -112,7 +112,6 @@ def test_a_feed_with_a_download_is_polled_through_it(tmp_path):
         gets.append(get)
         return b"https://drainer.test/claim\n"
 
-    # The feed's URL names no file, so a poll that fetched it would fail.
     feed = service.feeds.Feed((tmp_path / "missing.txt").as_uri(), download=download)
     service.poll(db, paths, "api", feed)
     assert gets == [feeds.fetch] and db.summary()["feeds"]["api"]["ok"] is True
@@ -315,7 +314,6 @@ def test_run_names_its_feeds_and_benign_lists(tmp_path, monkeypatch, capsys, mis
 
 
 def fakes_holdings(task_id: str) -> bool:
-    """The split arm as the C5 pilot defines it: fake when sha256 of `holdings:<task id>` is odd."""
     return int(hashlib.sha256(b"holdings:" + task_id.encode()).hexdigest(), 16) % 2 == 1
 
 
@@ -372,7 +370,7 @@ def test_chainpatrol_needs_its_key_which_reaches_only_the_feed(tmp_path, monkeyp
 
     chosen["chainpatrol"].download(get, wait=lambda s: None)
     assert [h["X-API-KEY"] for h in sent] == ["fake-key", "fake-key"]
-    with pytest.raises(TypeError):  # the registry's feed holds no key
+    with pytest.raises(TypeError):
         feeds.PHISH_FEEDS["chainpatrol"].download(get, wait=lambda s: None)
 
 

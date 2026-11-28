@@ -150,8 +150,7 @@ def download_chainpatrol(
 ) -> bytes:
     """The URL and PAGE assets that ChainPatrol blocked in the 48 h before now, as a JSON list of each one's id, type,
     content, blockedAt, and livenessStatus. The API filters by the UTC day of updatedAt, which ChainPatrol bumps when
-    it checks an old block again, so the sweep asks for three days and keeps assets by blockedAt. The key goes only
-    in the X-API-KEY header."""
+    it checks an old block again, so the sweep asks for three days and keeps assets by blockedAt."""
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     since = now - CHAINPATROL_WINDOW
     window = {"status": "BLOCKED", "startDate": f"{now - timedelta(days=2):%Y-%m-%d}", "endDate": f"{now:%Y-%m-%d}",
@@ -179,7 +178,7 @@ def download_chainpatrol(
                        for a in page["assets"] if recent(a)]
             if (cursor := page.get("next_page")) is None:
                 break
-            if cursor in seen:  # a cursor that came back would loop forever and stall the capture loop
+            if cursor in seen:
                 raise ValueError(f"ChainPatrol gave page {cursor} twice")
             seen.add(cursor)
     return json.dumps(assets).encode()
@@ -218,8 +217,6 @@ PHISH_FEEDS = {
         parse=parse_phishdestroy, poll_s=1800, new_only=True,
     ),
     "esma_ncasp": Feed(f"{ESMA}/NCASP.csv", parse=parse_ncasp, poll_s=7 * 86400),
-    # ChainPatrol's blocks, behind an API key that `livecapture run` binds into the download. Each poll lists the
-    # last 48 h of blocks, and the task table ignores a URL it has queued before.
     "chainpatrol": Feed(CHAINPATROL_URL, parse=parse_chainpatrol, poll_s=1800, download=download_chainpatrol),
 }
 

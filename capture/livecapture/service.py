@@ -63,8 +63,6 @@ def _split(task_id: str) -> bool:
     return int(hashlib.sha256(b"holdings:" + task_id.encode()).hexdigest(), 16) % 2 == 1
 
 
-# Whether the stub wallet fakes holdings for a task, by holdings mode. `split` decides by the task id alone, so a
-# retried task keeps its arm. A record's crawler.wallet.fake_holdings is the arm its capture had.
 HOLDINGS = {"empty": lambda task_id: False, "fake": lambda task_id: True, "split": _split}
 
 

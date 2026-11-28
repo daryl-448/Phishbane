@@ -124,7 +124,6 @@ def wallet_record(task_id, label, fake_holdings, methods, outcome="loaded"):
     return rec
 
 
-# The transaction and typed-data requests that instrument.js can emit: EVM, legacy Solana, and Wallet Standard.
 REACHING = [
     "eth_sendTransaction", "eth_signTransaction", "wallet_sendCalls", "eth_signTypedData", "eth_signTypedData_v1",
     "eth_signTypedData_v3", "eth_signTypedData_v4", "signTransaction", "signAllTransactions", "signAndSendTransaction",

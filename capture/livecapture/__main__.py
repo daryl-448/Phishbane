@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import feeds, service
 
-KEY = "CHAIN_PATROL_API"  # the chainpatrol feed's API key, which systemd reads from /etc/livecapture/secrets.env
+KEY = "CHAIN_PATROL_API"
 
 
 def _names(registry: dict, what: str):
