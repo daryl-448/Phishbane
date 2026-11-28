@@ -1,0 +1,31 @@
+<!doctype html>
+<html><head><title>window.ethereum</title><script src="hook_evm.js"></script></head>
+<body>
+<pre id="out"></pre>
+<script>
+// A wallet assigns window.ethereum after any stub's, then the page reads it and calls each method once.
+window.ethereum = fixtureProvider();
+finish(async () => {
+  const p = window.ethereum;
+  const request = (method, params) => p.request({ method, params });
+  const results = [];
+  results.push(await request('eth_chainId'));
+  results.push(await request('eth_sendTransaction', [{ from: A, to: TOKEN, data: approve(SPENDER, MAX), chainId: '0x1' }]));
+  results.push(await request('eth_sendTransaction', [{ from: A, to: TOKEN, data: approve(SPENDER, 1000n), chainId: 1 }]));
+  results.push(await request('eth_sendTransaction', [{ from: A, to: NFT, data: setApprovalForAll(OPERATOR, true) }]));
+  results.push(await request('eth_signTypedData_v4', [A, JSON.stringify(permit(SPENDER, MAX))]));
+  results.push(await request('eth_signTypedData_v4', [permitSingle(ROUTER, 5000000n), A]));
+  results.push(await request('personal_sign', ['0x68656c6c6f', A]));
+  results.push(await request('wallet_sendCalls', [{
+    version: '2.0.0', chainId: '0x2105', from: A, atomicRequired: true,
+    calls: [{ to: TOKEN, data: approve(SPENDER, 1000n) }, { to: ROUTER, data: approve(OPERATOR, MAX) }],
+  }]));
+  results.push(await p.enable());
+  results.push(await new Promise((resolve) => p.sendAsync(
+    { id: 7, jsonrpc: '2.0', method: 'eth_sendTransaction', params: [{ from: A, to: OTHER, value: '0x1' }] },
+    (error, response) => resolve(response),
+  )));
+  return { results, isFixture: p.isFixture, same: p.request === window.ethereum.request, source: p.request.toString() };
+});
+</script>
+</body></html>

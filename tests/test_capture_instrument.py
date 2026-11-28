@@ -13,6 +13,9 @@ def load(browser, capture_server):
     def load(name: str, wait_ms: int = 1500, before=None) -> Session:
         s = Session(browser)
         sessions.append(s)
+        s.page_errors = []
+        s.page.on("pageerror", lambda e: s.page_errors.append(str(e)))
+        s.page.on("console", lambda m: m.type == "error" and "Failed to load resource" not in m.text and s.page_errors.append(m.text))
         if before:
             before(s)
         s.page.goto(f"{capture_server.url}/{name}")
@@ -154,6 +157,143 @@ def test_recovery_phrase_textarea_reports_focus_and_length_only(load):
     inputs = [e for e in events if e["type"] == "input"]
     assert [(e["kind"], e["length"]) for e in inputs] == [("wallet_secret", n) for n in range(1, len(phrase) + 1)]
     assert "ocean" not in json.dumps(s.events)
+
+
+A = "0x52908400098527886e0f7030069857d2e4169ee7"
+TOKEN = "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
+NFT = "0xbc4ca0eda7647a8ab7c2061c2e118a18a936f13d"
+SPENDER = "0x9008d19f58aabd9ed0d60971565aa8510560ab41"
+OPERATOR = "0x1e0049783f008a0085193e00003d00cd54003c71"
+ROUTER = "0x3fc91a3afd70395cd496c647d5a6cc9d4b2b7fad"
+OTHER = "0x8ba1f109551bd432803012645ac136ddd64dba72"
+APPROVE, APPROVE_ALL = "0x095ea7b3", "0xa22cb465"
+TX_HASH, TYPED_SIG, PERSONAL_SIG = "0x" + "ab" * 32, "0x" + "cd" * 65, "0x" + "ef" * 65
+
+
+def page_out(s: Session) -> dict:
+    out = json.loads(s.page.locator("#out").text_content())
+    assert "error" not in out, out["error"]
+    assert s.page_errors == []
+    return out
+
+
+def wallet_requests(events: list[dict]) -> list[dict]:
+    """Each wallet_request without t, src, doc, and type, with its null fields dropped."""
+    out = []
+    for e in events:
+        if e["type"] == "wallet_request":
+            assert set(e) == {"t", "src", "doc", "type", "surface", "method", "chain", "selector", "to", "spender",
+                              "primary_type", "domain_name", "unlimited", "n_calls"}
+            out.append({k: v for k, v in e.items() if k not in ("t", "src", "doc", "type") and v is not None})
+    return out
+
+
+def probes(events: list[dict]) -> list[str]:
+    return [e["surface"] for e in events if e["type"] == "wallet_probe"]
+
+
+def test_reading_window_ethereum_is_a_probe_and_nothing_more(load):
+    s = load("hook_probe.html")
+    events = doc_events(s, "/hook_probe.html")
+    assert page_out(s)["same"] is True
+    assert probes(events) == ["ethereum"]
+    assert wallet_requests(events) == []
+
+
+def test_each_ethereum_call_gives_one_decoded_request(load):
+    s = load("hook_ethereum.html")
+    out = page_out(s)
+    events = doc_events(s, "/hook_ethereum.html")
+    eth = {"surface": "ethereum"}
+    assert wallet_requests(events) == [
+        eth | {"method": "eth_chainId"},
+        eth | {"method": "eth_sendTransaction", "chain": "0x1", "selector": APPROVE, "to": TOKEN, "spender": SPENDER, "unlimited": True},
+        eth | {"method": "eth_sendTransaction", "chain": "0x1", "selector": APPROVE, "to": TOKEN, "spender": SPENDER, "unlimited": False},
+        eth | {"method": "eth_sendTransaction", "chain": "0x89", "selector": APPROVE_ALL, "to": NFT, "spender": OPERATOR, "unlimited": True},
+        eth | {"method": "eth_signTypedData_v4", "chain": "0x1", "primary_type": "Permit", "domain_name": "USD Coin",
+               "spender": SPENDER, "unlimited": True},
+        eth | {"method": "eth_signTypedData_v4", "chain": "0x89", "primary_type": "PermitSingle", "domain_name": "Permit2",
+               "spender": ROUTER, "unlimited": False},
+        eth | {"method": "personal_sign", "chain": "0x89"},
+        eth | {"method": "wallet_sendCalls", "chain": "0x2105", "selector": APPROVE, "to": TOKEN, "spender": SPENDER,
+               "unlimited": True, "n_calls": 2},
+        eth | {"method": "eth_requestAccounts", "chain": "0x89"},
+        eth | {"method": "eth_sendTransaction", "chain": "0x89", "to": OTHER},
+    ]
+    assert probes(events) == ["ethereum"]
+    checksummed = "0x52908400098527886E0F7030069857D2E4169EE7"
+    assert out["results"] == [
+        "0x89", TX_HASH, TX_HASH, TX_HASH, TYPED_SIG, TYPED_SIG, PERSONAL_SIG, {"id": "0x01"}, [checksummed],
+        {"id": 7, "jsonrpc": "2.0", "result": TX_HASH},
+    ]
+    assert out["isFixture"] is True and out["same"] is True
+    assert "Promise.resolve(ANSWERS[args.method])" in out["source"]
+
+
+def test_connected_account_is_self_and_never_emitted(load):
+    s = load("hook_self.html")
+    page_out(s)
+    events = doc_events(s, "/hook_self.html")
+    assert [(e["method"], e.get("to"), e.get("spender")) for e in wallet_requests(events)] == [
+        ("eth_requestAccounts", None, None),
+        ("eth_sendTransaction", "self", None),
+        ("eth_sendTransaction", TOKEN, "self"),
+        ("eth_signTypedData_v4", None, "self"),
+    ]
+    page = json.dumps([e for e in s.events if e["src"] == "page"]).lower()
+    assert A[2:] not in page
+
+
+def test_frozen_eip6963_provider_works_through_its_proxy(load):
+    s = load("hook_eip6963.html")
+    out = page_out(s)
+    events = doc_events(s, "/hook_eip6963.html")
+    eip = {"surface": "eip6963"}
+    assert wallet_requests(events) == [
+        eip | {"method": "eth_chainId"},
+        eip | {"method": "eth_requestAccounts", "chain": "0x1"},
+        eip | {"method": "personal_sign", "chain": "0x1"},
+        eip | {"method": "eth_sendTransaction", "chain": "0x1", "selector": APPROVE, "to": TOKEN, "spender": SPENDER, "unlimited": True},
+        eip | {"method": "eth_signTypedData_v4", "chain": "0x1", "primary_type": "Permit", "domain_name": "USD Coin",
+               "spender": SPENDER, "unlimited": False},
+    ]
+    assert probes(events) == ["eip6963"]
+    assert out["chainId"] == "0x1" and out["accounts"] == ["0x52908400098527886E0F7030069857D2E4169EE7"]
+    assert (out["personal"], out["tx"], out["typed"]) == (PERSONAL_SIG, TX_HASH, TYPED_SIG)
+    assert out["frozen"] is True and out["handler"] is True and out["removedCalls"] == 0 and out["chained"] is True
+    assert "this.#chainId" in out["source"]
+
+
+@pytest.mark.parametrize("order", ["wallet-first", "app-first"])
+def test_wallet_standard_wallet_is_proxied_in_either_order(load, order):
+    s = load(f"hook_wallet_standard.html?{order}")
+    out = page_out(s)
+    events = doc_events(s, f"/hook_wallet_standard.html?{order}")
+    ws = {"surface": "wallet_standard"}
+    assert wallet_requests(events) == [
+        ws | {"method": "standard:connect"},
+        ws | {"method": "solana:signTransaction", "chain": "solana:devnet"},
+    ]
+    assert probes(events) == ["wallet_standard"]
+    assert out["count"] == 1 and out["changes"] == 1 and out["signed"] == [1, 2, 3]
+    assert out["accounts"] == ["FixtureAccount1111111111111111111111111111"]
+    assert "this.#accounts = [" in out["source"]
+
+
+def test_legacy_solana_calls_through_both_globals(load):
+    s = load("hook_solana.html")
+    out = page_out(s)
+    events = doc_events(s, "/hook_solana.html")
+    assert wallet_requests(events) == [
+        {"surface": "solana", "method": m}
+        for m in ("connect", "signTransaction", "signAllTransactions", "signAndSendTransaction", "signMessage", "signTransaction")
+    ]
+    assert probes(events) == ["solana"]
+    key = "FixtureKey11111111111111111111111111111111"
+    assert out["same"] is True and out["key"] == key and out["publicKey"] == key
+    assert out["signed"] == {"signed": "tx1"} and out["all"] == [{"signed": "tx2"}, {"signed": "tx3"}]
+    assert out["sent"] == {"signature": "sig-tx4"} and out["message"] == {"signature": [2, 1]}
+    assert out["request"] == {"method": "signTransaction", "params": {"message": "tx5"}}
 
 
 def test_submit_by_event_and_by_call(load, capture_server):

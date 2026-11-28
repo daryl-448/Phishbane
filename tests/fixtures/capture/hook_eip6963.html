@@ -1,0 +1,55 @@
+<!doctype html>
+<html><head><title>EIP-6963</title><script src="hook_evm.js"></script></head>
+<body>
+<pre id="out"></pre>
+<script>
+// The wallet, as an extension's inpage script runs it: a frozen provider whose methods need private fields.
+(() => {
+  class FixtureProvider {
+    #chainId = '0x1';
+    #accounts = [];
+    async request({ method, params }) {
+      if (method === 'eth_chainId') return this.#chainId;
+      if (method === 'eth_requestAccounts') { this.#accounts = [A]; return this.#accounts.slice(); }
+      if (method in ANSWERS) return ANSWERS[method];
+      throw Object.assign(new Error('unsupported ' + method), { code: 4200 });
+    }
+    on(event, listener) { return this; }
+  }
+  const info = Object.freeze({
+    uuid: '4b1d9c39-3c8b-4c55-9d0a-0d6f5f0e3a11', name: 'Fixture Wallet', icon: 'data:image/svg+xml,<svg/>', rdns: 'test.fixture',
+  });
+  const detail = Object.freeze({ info, provider: Object.freeze(new FixtureProvider()) });
+  const announce = () => window.dispatchEvent(new CustomEvent('eip6963:announceProvider', { detail }));
+  window.addEventListener('eip6963:requestProvider', announce);
+  announce();
+})();
+
+// The app: collect announcements, then request providers and pick the fixture wallet by rdns.
+const found = [];
+window.addEventListener('eip6963:announceProvider', (e) => found.push(e.detail));
+const handler = { got: null, handleEvent(e) { if (e.detail.info.rdns === 'test.fixture') this.got = e.detail; } };
+window.addEventListener('eip6963:announceProvider', handler);
+let removedCalls = 0;
+const removed = () => { removedCalls++; };
+window.addEventListener('eip6963:announceProvider', removed);
+window.removeEventListener('eip6963:announceProvider', removed);
+window.dispatchEvent(new Event('eip6963:requestProvider'));
+finish(async () => {
+  const mine = found.find((d) => d.info.rdns === 'test.fixture');
+  const p = mine.provider;
+  return {
+    frozen: Object.isFrozen(mine),
+    handler: handler.got.provider === p,
+    removedCalls,
+    chainId: await p.request({ method: 'eth_chainId' }),
+    accounts: await p.request({ method: 'eth_requestAccounts' }),
+    personal: await p.request({ method: 'personal_sign', params: ['0x68656c6c6f', A] }),
+    tx: await p.request({ method: 'eth_sendTransaction', params: [{ to: TOKEN, data: approve(SPENDER, MAX) }] }),
+    typed: await p.request({ method: 'eth_signTypedData_v4', params: [A, JSON.stringify(permit(SPENDER, 1n))] }),
+    chained: p.on('chainChanged', () => {}) === p,
+    source: p.request.toString(),
+  };
+});
+</script>
+</body></html>

@@ -1,0 +1,104 @@
+<!doctype html>
+<html><head><title>Wallet Standard</title></head>
+<body>
+<pre id="out"></pre>
+<script>
+// registerWallet, as @wallet-standard/wallet ships it.
+class RegisterWalletEvent extends Event {
+  #detail;
+  get detail() { return this.#detail; }
+  get type() { return 'wallet-standard:register-wallet'; }
+  constructor(callback) {
+    super('wallet-standard:register-wallet', { bubbles: false, cancelable: false, composed: false });
+    this.#detail = callback;
+  }
+  preventDefault() { throw new Error('preventDefault cannot be called'); }
+  stopImmediatePropagation() { throw new Error('stopImmediatePropagation cannot be called'); }
+  stopPropagation() { throw new Error('stopPropagation cannot be called'); }
+}
+function registerWallet(wallet) {
+  const callback = ({ register }) => register(wallet);
+  try { window.dispatchEvent(new RegisterWalletEvent(callback)); } catch (error) { console.error('register-wallet', error); }
+  try { window.addEventListener('wallet-standard:app-ready', ({ detail: api }) => callback(api)); } catch (error) { console.error('app-ready', error); }
+}
+
+// getWallets, as @wallet-standard/app ships it.
+class AppReadyEvent extends Event {
+  #detail;
+  get detail() { return this.#detail; }
+  get type() { return 'wallet-standard:app-ready'; }
+  constructor(api) {
+    super('wallet-standard:app-ready', { bubbles: false, cancelable: false, composed: false });
+    this.#detail = api;
+  }
+}
+let wallets;
+const registered = new Set();
+const registerListeners = [];
+function getWallets() {
+  if (wallets) return wallets;
+  wallets = Object.freeze({ register, get: () => [...registered], on: (event, listener) => { registerListeners.push(listener); } });
+  const api = Object.freeze({ register });
+  try { window.addEventListener('wallet-standard:register-wallet', ({ detail: callback }) => callback(api)); } catch (error) { console.error('register-wallet', error); }
+  try { window.dispatchEvent(new AppReadyEvent(api)); } catch (error) { console.error('app-ready', error); }
+  return wallets;
+}
+function register(...added) {
+  added = added.filter((wallet) => !registered.has(wallet));
+  added.forEach((wallet) => registered.add(wallet));
+  registerListeners.forEach((listener) => listener(...added));
+  return () => added.forEach((wallet) => registered.delete(wallet));
+}
+
+// The wallet: a class with private fields and getters, as Solana wallets build theirs.
+class FixtureWallet {
+  #accounts = [];
+  #listeners = [];
+  get version() { return '1.0.0'; }
+  get name() { return 'Fixture Wallet'; }
+  get icon() { return 'data:image/svg+xml;base64,PHN2Zy8+'; }
+  get chains() { return ['solana:mainnet', 'solana:devnet']; }
+  get accounts() { return this.#accounts.slice(); }
+  get features() {
+    return {
+      'standard:connect': { version: '1.0.0', connect: this.#connect },
+      'standard:events': { version: '1.0.0', on: this.#on },
+      'solana:signTransaction': { version: '1.0.0', supportedTransactionVersions: ['legacy', 0], signTransaction: this.#signTransaction },
+    };
+  }
+  #connect = async () => {
+    this.#accounts = [{ address: 'FixtureAccount1111111111111111111111111111', chains: this.chains, features: [] }];
+    this.#listeners.forEach((listener) => listener({ accounts: this.accounts }));
+    return { accounts: this.accounts };
+  };
+  #on = (event, listener) => { this.#listeners.push(listener); return () => {}; };
+  #signTransaction = async (...inputs) => inputs.map((input) => ({ signedTransaction: input.transaction }));
+}
+
+const walletFirst = location.search.includes('wallet-first');
+if (walletFirst) registerWallet(new FixtureWallet());
+const { get } = getWallets();
+if (!walletFirst) registerWallet(new FixtureWallet());
+
+(async () => {
+  const mine = get().filter((wallet) => wallet.name === 'Fixture Wallet');
+  const wallet = mine[0];
+  let changes = 0;
+  wallet.features['standard:events'].on('change', () => { changes++; });
+  const connected = await wallet.features['standard:connect'].connect();
+  const signed = await wallet.features['solana:signTransaction'].signTransaction({
+    account: wallet.accounts[0], transaction: new Uint8Array([1, 2, 3]), chain: 'solana:devnet',
+  });
+  return {
+    count: mine.length,
+    accounts: connected.accounts.map((a) => a.address),
+    changes,
+    signed: Array.from(signed[0].signedTransaction),
+    source: wallet.features['standard:connect'].connect.toString(),
+  };
+})().then(
+  (value) => { document.getElementById('out').textContent = JSON.stringify(value); },
+  (error) => { document.getElementById('out').textContent = JSON.stringify({ error: String(error && error.stack || error) }); },
+);
+</script>
+</body></html>

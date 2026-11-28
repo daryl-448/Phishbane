@@ -1,0 +1,18 @@
+<!doctype html>
+<html><head><title>Self transfer</title><script src="hook_evm.js"></script></head>
+<body>
+<pre id="out"></pre>
+<script>
+// After the wallet answers eth_requestAccounts with A, the page sends to A and asks for approvals to A.
+window.ethereum = fixtureProvider();
+finish(async () => {
+  const p = window.ethereum;
+  const [account] = await p.request({ method: 'eth_requestAccounts' });
+  const tx = (to, data) => p.request({ method: 'eth_sendTransaction', params: [{ from: account, to, data }] });
+  await tx(account.toLowerCase(), '0x');
+  await tx(TOKEN, approve(account, 1n));
+  await p.request({ method: 'eth_signTypedData_v4', params: [account, JSON.stringify(permit(account, 1n))] });
+  return { account };
+});
+</script>
+</body></html>

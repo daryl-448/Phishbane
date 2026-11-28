@@ -1,0 +1,10 @@
+<!doctype html>
+<html><head><title>Probe</title></head>
+<body>
+<pre id="out"></pre>
+<script>
+// Reads window.ethereum twice and calls nothing.
+const found = typeof window.ethereum !== 'undefined';
+document.getElementById('out').textContent = JSON.stringify({ found, same: window.ethereum === window.ethereum });
+</script>
+</body></html>

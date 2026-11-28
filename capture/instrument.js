@@ -352,11 +352,334 @@
     send(d, 'submit', { action: apply(formAction, form, []), method: apply(formMethod, form, []), via });
   };
 
+  // Wallet hook. Page code gets a proxy of each provider where it obtains one, and each recorded call on a proxy emits
+  // one wallet_request before it reaches the real provider (DESIGN.md "Live monitoring").
+  const rGet = R.get, rSet = R.set, rHas = R.has, rOwnKeys = R.ownKeys, rGetDesc = R.getOwnPropertyDescriptor;
+  const rDefine = R.defineProperty, rDelete = R.deleteProperty, rGetProto = R.getPrototypeOf, rSetProto = R.setPrototypeOf;
+  const freeze = Object.freeze, isArray = Array.isArray, parse = JSON.parse, Big = BigInt, pThen = Promise.prototype.then;
+  const eventType = getDesc(Event.prototype, 'type').get;
+  const table = (o) => Object.assign(create(null), o);
+  const obj = (x) => x !== null && typeof x === 'object' && !isArray(x);
+  const noop = () => {};
+
+  const probe = (surface) => {
+    const d = doc;
+    if (!d || d.probes[surface]) return;
+    d.probes[surface] = 1;
+    flushCounts(d);
+    send(d, 'wallet_probe', { surface });
+  };
+
+  // EVM decoding. Connected accounts become "self" in every field, so no event holds the user's address.
+  const accounts = create(null), chains = new WM();
+  const TWO128 = 2n ** 128n, INTEGER = /^(?:0x[0-9a-f]+|\d+)$/i, CALLDATA = /^0x[0-9a-f]{8}/i, WORD = /^[0-9a-f]{64}$/i;
+  const big = (v) => {
+    if (typeof v === 'string' ? !INTEGER.test(v) : typeof v !== 'number' && typeof v !== 'bigint') return null;
+    try { return Big(v); } catch (e) { return null; }
+  };
+  const hexChain = (v) => { const n = big(v); return n === null ? null : '0x' + n.toString(16); };
+  const huge = (v) => { const n = big(v); return n === null ? null : n >= TWO128; };
+  const selfOr = (address) => { const a = address.toLowerCase(); return accounts[a] ? 'self' : a; };
+  // selector -> [argument that is the spender, argument that is the amount, the amount is an approve-all flag]
+  const APPROVALS = table({
+    '0x095ea7b3': [0, 1], // approve(spender, amount)
+    '0x39509351': [0, 1], // increaseAllowance(spender, amount)
+    '0xa22cb465': [0, 1, true], // setApprovalForAll(operator, approved)
+    '0x87517c45': [1, 2], // Permit2 approve(token, spender, amount, expiration)
+  });
+  const anyHuge = (list) => {
+    const xs = isArray(list) ? list : [list];
+    let r = null;
+    for (let i = 0; i < xs.length; i++) {
+      const u = obj(xs[i]) ? huge(xs[i].amount) : null;
+      if (u) return true;
+      if (u === false) r = false;
+    }
+    return r;
+  };
+  // Typed-data primary type -> whether its message grants an unlimited amount.
+  const PERMITS = table({
+    Permit: (m) => (typeof m.allowed === 'boolean' ? m.allowed : huge(m.value)),
+    PermitSingle: (m) => anyHuge(m.details),
+    PermitBatch: (m) => anyHuge(m.details),
+    PermitTransferFrom: (m) => anyHuge(m.permitted),
+    PermitBatchTransferFrom: (m) => anyHuge(m.permitted),
+    PermitWitnessTransferFrom: (m) => anyHuge(m.permitted),
+    PermitBatchWitnessTransferFrom: (m) => anyHuge(m.permitted),
+  });
+  const TX_METHODS = table({ eth_sendTransaction: 1, eth_signTransaction: 1 });
+  const TYPED_METHODS = table({ eth_signTypedData: 1, eth_signTypedData_v1: 1, eth_signTypedData_v3: 1, eth_signTypedData_v4: 1 });
+  const LEARN_METHODS = table({ eth_accounts: 1, eth_requestAccounts: 1, eth_chainId: 1 });
+  const EVM_CALLS = table({ request: 1, enable: 1, send: 1, sendAsync: 1 });
+  const SOLANA_CALLS = table({
+    connect: 1, signTransaction: 1, signAllTransactions: 1, signAndSendTransaction: 1, signMessage: 1, request: 1,
+  });
+
+  const walletRequest = (surface, method) => ({
+    surface, method: typeof method === 'string' ? method : null, chain: null, selector: null, to: null, spender: null,
+    primary_type: null, domain_name: null, unlimited: null, n_calls: null,
+  });
+  const decodeTx = (f, tx) => {
+    if (!obj(tx)) return;
+    if (typeof tx.to === 'string') f.to = selfOr(tx.to);
+    const data = typeof tx.data === 'string' ? tx.data : typeof tx.input === 'string' ? tx.input : '';
+    if (!CALLDATA.test(data)) return;
+    f.selector = data.slice(0, 10).toLowerCase();
+    const a = APPROVALS[f.selector];
+    if (!a) return;
+    const word = (i) => { const w = data.slice(10 + 64 * i, 74 + 64 * i); return WORD.test(w) ? w : null; };
+    const spender = word(a[0]), amount = word(a[1]);
+    if (spender) f.spender = selfOr('0x' + spender.slice(24));
+    if (amount) f.unlimited = a[2] ? Big('0x' + amount) !== 0n : Big('0x' + amount) >= TWO128;
+  };
+  const typedData = (params) => {
+    const ps = isArray(params) ? params : [params];
+    for (let i = 0; i < ps.length && i < 2; i++) {
+      let p = ps[i];
+      if (typeof p === 'string') { try { p = parse(p); } catch (e) { continue; } }
+      if (obj(p) && (obj(p.domain) || obj(p.message) || typeof p.primaryType === 'string')) return p;
+    }
+    return null;
+  };
+  const decodeTyped = (f, td) => {
+    if (!td) return;
+    if (typeof td.primaryType === 'string') f.primary_type = td.primaryType;
+    const domain = td.domain, m = td.message;
+    if (obj(domain)) {
+      if (typeof domain.name === 'string') f.domain_name = domain.name;
+      f.chain = hexChain(domain.chainId);
+    }
+    if (obj(m)) {
+      if (typeof m.spender === 'string') f.spender = selfOr(m.spender);
+      const unlimited = f.primary_type && PERMITS[f.primary_type];
+      if (unlimited) f.unlimited = unlimited(m);
+    }
+  };
+  const decodeEvm = (f, params) => {
+    const m = f.method, p0 = isArray(params) ? params[0] : params;
+    if (TYPED_METHODS[m]) decodeTyped(f, typedData(params));
+    else if (TX_METHODS[m]) decodeTx(f, p0);
+    else if (m === 'wallet_sendCalls' && obj(p0) && isArray(p0.calls)) {
+      const calls = p0.calls;
+      f.n_calls = calls.length;
+      decodeTx(f, calls[0]);
+      for (let i = 1; i < calls.length && f.unlimited !== true; i++) {
+        const g = walletRequest();
+        decodeTx(g, calls[i]);
+        if (g.unlimited === true) f.unlimited = true;
+      }
+    }
+    if (!f.chain && obj(p0)) f.chain = hexChain(p0.chainId);
+  };
+  const emit = (f) => {
+    const d = doc;
+    if (!d) return;
+    flushCounts(d);
+    send(d, 'wallet_request', f);
+  };
+  // Learns the chain and the connected accounts from an answer: a promise, a JSON-RPC response, or the value itself.
+  const remember = (real, method, v) => {
+    if (obj(v) && 'result' in v) v = v.result;
+    if (method === 'eth_chainId') { const c = hexChain(v); if (c) apply(wmSet, chains, [real, c]); }
+    else if (isArray(v)) for (let i = 0; i < v.length; i++) if (typeof v[i] === 'string') accounts[v[i].toLowerCase()] = 1;
+  };
+  const learn = (real, method, v) => {
+    try { apply(pThen, v, [guard((x) => remember(real, method, x)), noop]); return; } catch (e) {}
+    remember(real, method, v);
+  };
+  // Emits the wallet_request for one call, and returns the EVM method whose answer teaches accounts or the chain.
+  const record = (h, key, args) => {
+    if (h.role === 'feature') {
+      const f = walletRequest(h.surface, h.feature), input = args[0];
+      if (obj(input) && typeof input.chain === 'string') f.chain = input.chain;
+      emit(f);
+      return null;
+    }
+    if (h.role === 'solana') {
+      if (SOLANA_CALLS[key]) emit(walletRequest(h.surface, key === 'request' ? obj(args[0]) && args[0].method : key));
+      return null;
+    }
+    if (h.role !== 'evm' || !EVM_CALLS[key]) return null;
+    const a = args[0];
+    let method, params;
+    if (key === 'enable') method = 'eth_requestAccounts';
+    else if (key === 'send' && typeof a === 'string') { method = a; params = args[1]; }
+    else {
+      const payload = isArray(a) ? a[0] : a;
+      if (obj(payload)) { method = payload.method; params = payload.params; }
+    }
+    const f = walletRequest(h.surface, method);
+    try { decodeEvm(f, params); } catch (e) {}
+    if (!f.chain) f.chain = apply(wmGet, chains, [h.real]) || null;
+    emit(f);
+    if (!LEARN_METHODS[f.method]) return null;
+    const cb = args[1];
+    if (key !== 'request' && typeof a !== 'string' && typeof cb === 'function') {
+      args[1] = function (err, res) { try { remember(h.real, f.method, res); } catch (e) {} return apply(cb, this, arguments); };
+    }
+    return f.method;
+  };
+
+  // Proxies. A provider may be frozen, so each proxy has a fresh shadow target and reads the real object with the real
+  // object as receiver, which class getters and private fields need. One proxy per real object and role and surface.
+  const proxies = new WM(), reals = new WM();
+  const childRole = (role, key) => {
+    if (role === 'phantom') return key === 'solana' ? 'solana' : null;
+    if (role === 'wallet') return key === 'features' ? 'features' : null;
+    if (role === 'features') return typeof key === 'string' && key !== 'standard:events' ? 'feature' : null;
+    return null;
+  };
+  // Roles: evm (EIP-1193), solana (legacy), phantom (window.phantom), wallet (Wallet Standard), features, feature.
+  const hookOf = (value, role, surface, feature) => {
+    if (value === null || typeof value !== 'object') return value;
+    const known = apply(wmGet, reals, [value]);
+    const real = known === undefined ? value : known;
+    let mine = apply(wmGet, proxies, [real]);
+    if (!mine) { mine = create(null); apply(wmSet, proxies, [real, mine]); }
+    const id = role + ' ' + surface + ' ' + (feature || '');
+    if (mine[id]) return mine[id];
+    const h = { real, role, surface, feature }, methods = create(null);
+    const method = (key, fn) => {
+      const cached = methods[key];
+      if (cached && cached[0] === fn) return cached[1];
+      const w = new ProxyC(fn, {
+        apply(t, self, args) {
+          let learnAs = null;
+          try { learnAs = record(h, key, args); } catch (e) {}
+          const r = apply(t, real, args);
+          if (learnAs) learn(real, learnAs, r);
+          return r === real ? p : r;
+        },
+      });
+      apply(wmSet, natives, [w, fn]);
+      methods[key] = [fn, w];
+      return w;
+    };
+    const read = (key) => {
+      const v = rGet(real, key, real);
+      if (v === real) return p;
+      if (typeof v === 'function') return method(key, v);
+      const child = childRole(role, key);
+      return child ? hookOf(v, child, surface, role === 'features' ? key : undefined) : v;
+    };
+    const p = new ProxyC({}, {
+      get: (t, key) => read(key),
+      set: (t, key, v) => rSet(real, key, v, real),
+      has: (t, key) => rHas(real, key),
+      deleteProperty: (t, key) => rDelete(real, key),
+      defineProperty: (t, key, desc) => rDefine(real, key, desc),
+      ownKeys: () => rOwnKeys(real),
+      getOwnPropertyDescriptor: (t, key) => {
+        const desc = rGetDesc(real, key);
+        if (desc) { desc.configurable = true; if ('value' in desc) desc.value = read(key); }
+        return desc;
+      },
+      getPrototypeOf: () => rGetProto(real),
+      setPrototypeOf: (t, proto) => rSetProto(real, proto),
+    });
+    mine[id] = p;
+    apply(wmSet, reals, [p, real]);
+    return p;
+  };
+
+  // window.ethereum, window.solana, window.phantom: an accessor whose getter probes and returns the proxy. The stub, a
+  // wallet, or the page may define the global before or after this runs.
+  const hookGlobal = (prop, role, surface) => {
+    const d = getDesc(W, prop);
+    if (d && !d.configurable) return;
+    let value = d && d.value;
+    const get = function () {
+      probe(surface);
+      return hookOf(d && d.get ? apply(d.get, W, []) : value, role, surface);
+    };
+    const set = d && d.get && !d.set ? undefined : function (v) {
+      const real = apply(wmGet, reals, [v]);
+      if (real !== undefined) v = real;
+      if (d && d.set) apply(d.set, W, [v]); else value = v;
+    };
+    if (d && d.get) apply(wmSet, natives, [get, d.get]);
+    if (d && d.set) apply(wmSet, natives, [set, d.set]);
+    defProp(W, prop, { configurable: true, enumerable: d ? d.enumerable : true, get, set });
+  };
+
+  // EIP-6963 and Wallet Standard. A page listener gets an event whose detail hands out proxies, and a page's app-ready
+  // dispatch is replaced by one whose api registers proxies, which also reaches wallets that listened before this ran.
+  const HOOKED_EVENTS = table({ 'eip6963:announceProvider': 1, 'wallet-standard:register-wallet': 1 });
+  const listeners = new WM();
+  const onWindow = (self) => self === W || self === undefined || self === null;
+  const wrapApi = (api) => {
+    if (!obj(api)) return api;
+    const register = function () {
+      const wallets = [];
+      for (let i = 0; i < arguments.length; i++) wallets[i] = hookOf(arguments[i], 'wallet', 'wallet_standard');
+      return apply(api.register, api, wallets);
+    };
+    return freeze({ register });
+  };
+  const hookedEvent = (e) => {
+    const type = apply(eventType, e, []);
+    if (type === 'eip6963:announceProvider') {
+      probe('eip6963');
+      const detail = e.detail;
+      if (obj(detail)) {
+        return new CE(type, { detail: freeze({ info: detail.info, provider: hookOf(detail.provider, 'evm', 'eip6963') }) });
+      }
+    } else if (type === 'wallet-standard:register-wallet') {
+      probe('wallet_standard');
+      const callback = e.detail;
+      if (typeof callback === 'function') {
+        const detail = function (api) { return apply(callback, this, [wrapApi(api)]); };
+        apply(wmSet, natives, [detail, callback]);
+        return new CE(type, { detail });
+      }
+    }
+    return e;
+  };
+  const listenerFor = (listener) => {
+    let w = apply(wmGet, listeners, [listener]);
+    if (w) return w;
+    w = function (e) {
+      let hooked = e;
+      try { hooked = hookedEvent(e); } catch (err) {}
+      return typeof listener === 'function' ? apply(listener, this, [hooked]) : apply(listener.handleEvent, listener, [hooked]);
+    };
+    apply(wmSet, listeners, [listener, w]);
+    return w;
+  };
+  // Rewrites a method's arguments before the method runs, outside the counted APIS.
+  const rewriteArgs = (proto, prop, rewrite) => {
+    const d = getDesc(proto, prop), inner = d.value, native = apply(wmGet, natives, [inner]);
+    const p = new ProxyC(inner, { apply(t, self, args) { try { rewrite(self, args); } catch (e) {} return apply(t, self, args); } });
+    apply(wmSet, natives, [p, native === undefined ? inner : native]);
+    d.value = p;
+    defProp(proto, prop, d);
+  };
+  const hookedListener = (self, a) => onWindow(self) && typeof a[0] === 'string' && HOOKED_EVENTS[a[0]] &&
+    a[1] !== null && (typeof a[1] === 'function' || typeof a[1] === 'object');
+  try {
+    hookGlobal('ethereum', 'evm', 'ethereum');
+    hookGlobal('solana', 'solana', 'solana');
+    hookGlobal('phantom', 'phantom', 'solana');
+    const ET = EventTarget.prototype;
+    rewriteArgs(ET, 'addEventListener', (self, a) => { if (hookedListener(self, a)) a[1] = listenerFor(a[1]); });
+    rewriteArgs(ET, 'removeEventListener', (self, a) => {
+      const w = hookedListener(self, a) && apply(wmGet, listeners, [a[1]]);
+      if (w) a[1] = w;
+    });
+    rewriteArgs(ET, 'dispatchEvent', (self, a) => {
+      if (!onWindow(self)) return;
+      const e = a[0], type = apply(eventType, e, []);
+      if (type === 'eip6963:requestProvider') probe('eip6963');
+      else if (type === 'wallet-standard:app-ready') { probe('wallet_standard'); a[0] = new CE(type, { detail: wrapApi(e.detail) }); }
+    });
+  } catch (e) {}
+
   const start = () => {
     if (doc && doc.document === document) return;
     const d = {
       document, id: rid(), busy: false, counts: create(null), dirty: false, lastCounts: 0, countsTimer: 0,
       fields: new WM(), counted: new WM(), hidden: [], hiddenTimer: 0, mutations: zeroMutations(), mutationsTimer: 0,
+      probes: create(null),
     };
     doc = d;
     const mine = (fn) => (e) => { if (d === doc) fn(e); };

@@ -1,0 +1,40 @@
+<!doctype html>
+<html><head><title>Legacy Solana</title></head>
+<body>
+<pre id="out"></pre>
+<script>
+// A wallet sets one provider on window.solana and window.phantom.solana, after any stub's, as Phantom does.
+const provider = {
+  isFixture: true,
+  publicKey: null,
+  async connect() { this.publicKey = { toString: () => 'FixtureKey11111111111111111111111111111111' }; return { publicKey: this.publicKey }; },
+  async signTransaction(tx) { return { signed: tx }; },
+  async signAllTransactions(txs) { return txs.map((tx) => ({ signed: tx })); },
+  async signAndSendTransaction(tx) { return { signature: 'sig-' + tx }; },
+  async signMessage(message) { return { signature: Array.from(message).reverse() }; },
+  async request({ method, params }) { return { method, params }; },
+  on(event, listener) {},
+};
+window.solana = provider;
+window.phantom = { solana: provider };
+
+(async () => {
+  const sol = window.solana, phantom = window.phantom.solana;
+  sol.on('connect', () => {});
+  const connected = await sol.connect();
+  return {
+    same: sol === phantom,
+    key: String(connected.publicKey),
+    publicKey: String(window.solana.publicKey),
+    signed: await sol.signTransaction('tx1'),
+    all: await phantom.signAllTransactions(['tx2', 'tx3']),
+    sent: await phantom.signAndSendTransaction('tx4'),
+    message: await sol.signMessage(new Uint8Array([1, 2])),
+    request: await phantom.request({ method: 'signTransaction', params: { message: 'tx5' } }),
+  };
+})().then(
+  (value) => { document.getElementById('out').textContent = JSON.stringify(value); },
+  (error) => { document.getElementById('out').textContent = JSON.stringify({ error: String(error && error.stack || error) }); },
+);
+</script>
+</body></html>
