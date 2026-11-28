@@ -29,7 +29,7 @@ This plan orders the work toward the research question in [DESIGN.md](DESIGN.md)
 | C5 | A crypto capture week | C4, U4's gate | C3 |
 | C6 | Event-driven risk on crypto timelines, the answer to the second question | C3's pick or C2's no-go, C5, U5 | U6 |
 
-C1, C2, C4, and C5 can also run while U5 does. C3 waits for U5's refit of `stack`, because both change the stacking folds in `antiphish/stage1.py`. U5's row is left as written.
+C1, C2, C4, and C5 can also run while U5 does. C3 waited for U5's refit of `stack`, because both change the stacking folds in `antiphish/stage1.py`. The refit landed on 2026-11-28. U5's row is left as written.
 
 U4 should start early. Phishing pages go offline within hours, so the live dataset grows only as fast as we collect. A test set that is weeks newer than the training set needs weeks of collection.
 
@@ -303,7 +303,7 @@ On feed labels, `event` minus `stage1-at-load` is +0.368 [+0.105, +0.501] at 1e-
 
 ## Crypto scam units
 
-These units answer the second research question in [DESIGN.md](DESIGN.md). C1 and C2 are done, and C2 says go for C3. The others are planned, not started. C1 to C3 use offline data only and can start at once. C4 is code with tests on local fixture pages, and it can start at once too. C5 needs live pages, so it waits for U4's gate.
+These units answer the second research question in [DESIGN.md](DESIGN.md). C1 and C2 are done, C2 says go for C3, and C3 started on 2026-11-28. The others are planned, not started. C1 to C3 use offline data only and can start at once. C4 is code with tests on local fixture pages, and it can start at once too. C5 needs live pages, so it waits for U4's gate.
 
 Three rules hold for every C unit.
 
@@ -379,13 +379,50 @@ Three rules hold for every C unit.
 
 ### C3. A crypto model on val
 
-- Depends on: C2's go, and U5's refit of `stack`, whose fold rule C3 reuses.
-- Files: `antiphish/stage1.py`, `antiphish/views.py` (the crypto address count), `scripts/train_stage1.py`, `scripts/build_brands.py`, `tests/test_stage1.py`, `tests/test_views.py`, `tests/test_brands.py`, `docs/PLAN.md` (the pick and its val numbers).
+- Depends on: C2's go, and U5's refit of `stack`. The refit landed on 2026-11-28, and U5 then picked the linear `url_html` as stage 1, so no C3 candidate stacks trees and the stacking-fold rule does not apply.
+- Files: `scripts/crypto_split.py` (new), `scripts/build_crypto_brands.py` (new), `antiphish/crypto_model.py` (new), `scripts/train_crypto.py` (new), `scripts/crypto_pick.py` (new), `antiphish/groups.py` (`components` made public), the tests of each new file, `runs/crypto_c3/`, `.gitignore`, and `docs/PLAN.md` (the protocol, the pick, and its val numbers). `antiphish/views.py`, `antiphish/stage1.py`, `scripts/train_stage1.py`, and `data/brands/brands.parquet` stay unchanged, because U5's frozen test replay reads them. So the address count reads the StaticView `text` column, and the crypto brand rows live in their own file.
 - [ ] Compare three candidates on the same `StaticView` features. Candidate (a) retrains stage 1 with the crypto scam pages and legitimate crypto pages added. Candidate (b) is a separate crypto model whose warnings join stage 1's, with the two thresholds split so that the total val FPR stays fixed. Candidate (c) is (b) with brand rows for wallets, exchanges, and DeFi projects, and a count of crypto addresses in the text.
-- [ ] Split by time where pages carry dates, and keep near-duplicate pages in one fold with C2's rule. Use the same rule for the stacking folds, as U5 plans for stage 1.
-- [ ] Train and pick on the development parts and PhreshPhish train only. PhreshPhish val holds 26 crypto phish and 14 legitimate crypto pages by the text rule, too few to separate three candidates, and the imported pages carry no dates, so they cannot join the time split. So C3 also holds out a crypto val: ScamWeb's val pages, and a fifth of ScamFerret's train sites split by registered domain with C2's near-duplicate rule. Set each threshold on PhreshPhish val at a total FPR of 1e-3. Pick by the crypto scam pages caught on the crypto val at those thresholds, and report the FPR on the crypto val's legitimate pages next to it.
-- **Verified when** the pick and its val numbers are committed before any held-out crypto set is scored, and `static_view` still costs at most 1 ms more per page than U3's 5.1 ms. Measure that cost on the same 1,000 pages before and after.
-- **What it cannot settle.** About 500 legitimate crypto pages are available for training and val: ScamFerret's 400 train sites and the 97 crypto benign pages in PhreshPhish train, 14 of them in val. A fifth of ScamFerret's sites gives the crypto val about 80 legitimate sites, so its smallest non-zero FPR is about 1e-2. C6 checks the pick on captured legitimate pages.
+- [x] Keep near-duplicate pages in one fold with C2's rule. Done in `scripts/crypto_split.py` (Protocol, below). The imported pages carry no dates, so only PhreshPhish rows split by time, through `split_val`.
+- [ ] Train and pick on the development parts and PhreshPhish train only. PhreshPhish val holds 40 crypto phish and 26 crypto benign pages by C1's frozen rule, too few to separate three candidates. So C3 also holds out a crypto val: ScamWeb's val pages, and a fifth of ScamFerret's train sites split by registered domain with C2's near-duplicate rule. Set each threshold on PhreshPhish val at a total FPR of 1e-3, and pick by the protocol's metric on the crypto val.
+- **Verified when** the pick and its val numbers are committed before any held-out crypto set is scored, and the per-page cost that C3 adds to stage 1 is at most 1 ms on the same 1,000 PhreshPhish val pages. `static_view` is unchanged, so the added cost is the address count and, for (c), the brand claim.
+- **What it cannot settle.** The crypto val holds 379 legitimate pages: 33 legitimate crypto sites and 38 legitimate investment sites from ScamFerret, and 308 ScamWeb benign pages. C1's rule marks 30 of the 379 as crypto. On ScamFerret's legitimate crypto sites the smallest non-zero FPR is 1/33, about 3%. The crypto val comes from the same two datasets as the training pages, the same crawls and the same years, so it measures how well a model separates scams from legitimate pages within those sources. C6 checks the pick on captured pages from another crawler.
+
+#### Protocol (frozen 2026-11-28, before any candidate scored the crypto val)
+
+**Crypto val and training pages.** `scripts/crypto_split.py` gives each kept development page of C2's import the part `train`, `val`, or `drop`, and `runs/crypto_c3/split.tsv` lists them. Romance pages drop, because their threat class is `unknown`. Two pages are one group when they share a registered domain or are near-duplicates by C2's rule, transitively, across both datasets. A group is `val` when it holds a ScamWeb validation page. Of the other groups that hold a ScamFerret page, a seeded draw (`StratifiedGroupKFold`, 5 folds, seed 0, by label and category) puts a fifth in `val`. A ScamWeb train page in a `val` group drops, so ScamWeb's validation pages stay as published and no training page shares a group with a val page. Last, a page drops when it shares a registered domain or a near-duplicate with a kept held-out page of either dataset. C2 asked for that drop, because its own cross-part rules worked within one dataset. It removes 10 training pages, 9 ScamWeb scams and 1 ScamFerret scam.
+
+| Part | ScamFerret scams | ScamFerret legitimate | ScamWeb scams | ScamWeb benign |
+| --- | --- | --- | --- | --- |
+| `train` | 190 | 279 | 584 | 1,418 |
+| `val` | 47 | 71 | 138 | 308 |
+| `drop` | 1 | 0 | 66 | 5 |
+
+The 185 val scams fall in 176 groups, and the 564 val pages in 553. The drops are 17 romance pages, 45 ScamWeb train pages in val groups, and 10 held-out overlaps. 42 of the 45 share a domain or a near-duplicate with a ScamWeb validation page, so ScamWeb's own split puts copies of a kit on both sides.
+
+**Candidates.** Every linear model uses the blocks of `MODELS["url_html"]` in `antiphish/stage1.py`, and PhreshPhish rows always mean train less val (`split_val`).
+
+| Name | Plan's name | What flags a page |
+| --- | --- | --- |
+| `stage1` | the baseline | `data/models/url_html.pkl`, unchanged |
+| `retrain` | (a) | One `url_html` model fitted on PhreshPhish train and the imported `train` pages, with C from `C_GRID` by `fit`'s rule on PhreshPhish val |
+| `union` | (b) | `stage1`, or the crypto model |
+| `union_brand` | (c) | `stage1`, or the crypto model with five more columns |
+
+The crypto model's positives are the 774 imported `train` scams and the 4,698 PhreshPhish train phish that C1's rule marks crypto. Its negatives are the 41,399 PhreshPhish train benign pages and the 1,697 imported `train` legitimate pages. The other PhreshPhish phish are left out of it. Its C is 100, from prototype P1 below. `union_brand` gives the crypto model four brand columns and one address column. The brand columns are `no_claim`, `brand_score`, `brand_legit`, and `brand_owned`, as in `antiphish/u5.py`. They come from one `Matcher` over U2's table at its pick, rank at most 10,000, joined with `data/brands/crypto.parquet`. That file holds DefiLlama's 500 largest protocols by TVL, CoinGecko's 200 exchanges with the best trust rank, and 33 wallets from a hand list. Some of its aliases are common words. "Re" matches the "re" of "we're", for example. So a key that names only crypto rows stops counting in a field where it hits at least 10 PhreshPhish train benign pages that are legitimate for none of its brands, by `Matcher.alias_stats`. 10 is the largest finite cap that U2 swept. Keys that also name a row of U2's table keep U2's rule, which stops nothing. The address column is log1p of the number of distinct crypto addresses in the StaticView `text`: EVM `0x` addresses, Bitcoin base58 and bech32 addresses, and Tron addresses.
+
+**P1, the crypto model's positives and C.** `prototypes/crypto-c3/p1_inner.py` held out a fifth of the training groups (seed 1), 154 scams and 341 legitimate pages, and read no crypto val page. It fitted the crypto model on the rest, with and without the PhreshPhish crypto phish as positives, at C of 10, 30, and 100. At the PhreshPhish val threshold for FPR 1e-3, every variant caught 146 to 148 of the 154 scams. The variants differ in legitimate pages flagged: 22 to 25 of the 341 without the PhreshPhish crypto phish, and 16 to 18 with them. C changes these counts by at most 3. So the protocol keeps the PhreshPhish crypto phish, and C = 100, `url_html`'s own C. On the same pages, `url_html.pkl` caught 10 of 38 ScamFerret scams and 69 of 116 ScamWeb scams, and flagged 1 of 57 and 16 of 284 legitimate pages. The crypto model with C = 100 caught 35 and 112, and flagged 5 and 13.
+
+**Thresholds.** Every threshold sits on PhreshPhish val's 7,128 benign pages, as `threshold_at_fpr` in `scripts/evaluate.py` sets it. A total FPR of 1e-3 lets 7 of them sit above. A union candidate splits that budget. For each j from 0 to 7, the stage-1 threshold t1 lets j val benign pages above it. The crypto threshold t2 is then the lowest one that keeps at most 7 val benign pages flagged by either model. The candidate's score is max(s1 - t1, s2 - t2), and it gets a threshold like any score. So each j gives one score. The pick below chooses j.
+
+**Metric.** The share of crypto val scams flagged minus the share of crypto val legitimate pages flagged, at the 1e-3 thresholds. The plan's first rule picked by scams caught alone. P1 shows why that fails. A model can flag legitimate imported pages at 50 times its PhreshPhish val FPR, and the scams it catches would still count in full.
+
+**Guard.** A candidate, or a union candidate at one j, counts only when its share of PhreshPhish val phish flagged at 1e-3 is at least `stage1`'s minus 0.01. That keeps the first research question's detector within one point on the 2,168 val phish.
+
+**Pick.** A union candidate takes the j with the highest metric among the j that pass the guard, and the larger j on a tie. The candidates are ordered `stage1`, `retrain`, `union`, `union_brand`, from the simplest. The pick starts at `stage1`. Each later candidate that passes the guard replaces the current pick when its paired difference in the metric over the current pick has a 95% bootstrap interval above zero. The bootstrap draws PhreshPhish val benign pages and crypto val groups with replacement, in 2,000 replicates with seed 0. Each replicate sets each candidate's threshold on its drawn benign pages, and holds each union candidate's j and offsets fixed. Choosing j on the crypto val makes the union candidates' numbers optimistic, and the fixed offsets keep the bootstrap from seeing that choice.
+
+**Reported next to the pick.** For every candidate, the report gives the crypto val scams caught and legitimate pages flagged, by dataset and category, with Wilson intervals. It also gives the PhreshPhish val phish caught, the 26 crypto benign pages of PhreshPhish val, and each union candidate's j. It gives the same numbers at a total FPR of 1e-2, which decide nothing. `scripts/crypto_pick.py` writes them to `runs/crypto_c3/report.md`, and the pick to `runs/crypto_c3/select.json`.
+
+**What C3 does not read.** PhreshPhish test, and the held-out parts of C2's datasets, apart from the domains and DOM paths of held-out pages that the split compares. No C3 script scores either set.
 
 ### C4. Capture protocol version 2 (code only)
 
