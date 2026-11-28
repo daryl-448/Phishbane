@@ -39,6 +39,7 @@ CHAINPATROL_WINDOW = timedelta(hours=48)
 # A sweep that runs past either limit fails the poll, so it cannot hold up the capture loop for long.
 CHAINPATROL_MAX_PAGES = 50
 CHAINPATROL_BUDGET_S = 120
+CHAINPATROL_REQUEST_S = 30
 # Block explorers, app stores, and download portals, by registered domain or by host. ChainPatrol blocks pages there,
 # such as a scam token's explorer page or a fake wallet's store page, but the page the crawler would load is not the
 # scammer's.
@@ -190,19 +191,25 @@ def download_chainpatrol(
             return False
 
     assets, first, started = [], True, clock()
+
+    def time_left() -> float:
+        if (left := CHAINPATROL_BUDGET_S - (clock() - started)) <= 0:
+            raise TimeoutError(f"ChainPatrol's sweep ran past {CHAINPATROL_BUDGET_S} s")
+        return left
+
     for kind in ("URL", "PAGE"):
         cursor, seen = None, set()
         while True:
             if not first:
                 wait(CHAINPATROL_WAIT_S)
             first = False
-            if clock() - started > CHAINPATROL_BUDGET_S:
-                raise TimeoutError(f"ChainPatrol's sweep ran past {CHAINPATROL_BUDGET_S} s")
+            bound = min(CHAINPATROL_REQUEST_S, time_left())
             body = window | {"type": kind} | ({} if cursor is None else {"next_page": cursor})
             page = json.loads(get(
                 CHAINPATROL_URL, data=json.dumps(body).encode(),
-                headers={"X-API-KEY": key, "Content-Type": "application/json"},
+                headers={"X-API-KEY": key, "Content-Type": "application/json"}, timeout=bound, deadline=bound,
             ))
+            time_left()  # an answer that ends past the budget fails the sweep too
             assets += [{k: a.get(k) for k in ("id", "type", "content", "blockedAt", "livenessStatus")}
                        for a in page["assets"] if recent(a)]
             if (cursor := page["next_page"]) is None:

@@ -396,7 +396,7 @@ def test_chainpatrol_needs_its_key_which_reaches_only_the_feed(tmp_path, monkeyp
     assert list(chosen) == ["metamask", "chainpatrol"] and chosen["metamask"] is feeds.PHISH_FEEDS["metamask"]
     sent = []
 
-    def get(url, data=None, headers=None, timeout=30):
+    def get(url, data=None, headers=None, timeout=30, deadline=300):
         sent.append(headers)
         return json.dumps({"assets": [], "next_page": None}).encode()
 

@@ -356,7 +356,7 @@ def test_chainpatrol_download_sweeps_both_types_page_by_page_and_keeps_two_days_
     }
     asked, waits = [], []
 
-    def get(url, data=None, headers=None, timeout=30):
+    def get(url, data=None, headers=None, timeout=30, deadline=300):
         body = json.loads(data)
         asked.append((url, body, headers))
         assets, cursor = pages[(body["type"], body.get("next_page"))]
@@ -387,7 +387,7 @@ def test_chainpatrol_download_sweeps_both_types_page_by_page_and_keeps_two_days_
 def test_chainpatrol_dates_are_utc_days():
     bodies = []
 
-    def get(url, data=None, headers=None, timeout=30):
+    def get(url, data=None, headers=None, timeout=30, deadline=300):
         bodies.append(json.loads(data))
         return json.dumps({"assets": [], "next_page": None}).encode()
 
@@ -397,7 +397,7 @@ def test_chainpatrol_dates_are_utc_days():
 
 
 def test_chainpatrol_download_stops_on_a_repeated_cursor():
-    def get(url, data=None, headers=None, timeout=30):
+    def get(url, data=None, headers=None, timeout=30, deadline=300):
         return json.dumps({"assets": [], "next_page": "7"}).encode()
 
     with pytest.raises(ValueError):
@@ -408,7 +408,7 @@ def endless_pages():
     """A get whose every answer names a new next page, and the bodies it was sent."""
     asked = []
 
-    def get(url, data=None, headers=None, timeout=30):
+    def get(url, data=None, headers=None, timeout=30, deadline=300):
         asked.append(json.loads(data))
         assert len(asked) <= 60, "the sweep did not stop"
         return json.dumps({"assets": [], "next_page": str(len(asked))}).encode()
@@ -425,14 +425,34 @@ def test_chainpatrol_download_fails_after_50_pages_of_one_type():
 
 def test_chainpatrol_download_fails_once_the_sweep_has_run_120_s_before_a_request():
     get, asked = endless_pages()
-    clock = iter([0.0, 0.0, 60.0, 120.0, 120.5]).__next__
+    now = [0.0]
+
+    def wait(s):
+        now[0] += 41  # answers are instant, and each wait takes 41 s
+
     with pytest.raises(TimeoutError):
-        PHISH_FEEDS["chainpatrol"].download(get, key="fake-key", now=CHAINPATROL_NOW, wait=lambda s: None, clock=clock)
+        PHISH_FEEDS["chainpatrol"].download(get, key="fake-key", now=CHAINPATROL_NOW, wait=wait, clock=lambda: now[0])
     assert len(asked) == 3
 
 
+def test_chainpatrol_bounds_each_request_by_the_sweeps_time_left_and_fails_on_a_slow_last_page():
+    now, asked = [0.0], []
+
+    def get(url, data=None, headers=None, timeout=30, deadline=300):
+        kind = json.loads(data)["type"]
+        asked.append((kind, timeout, deadline))
+        # Four URL pages of 25 s each, then one PAGE page that ends a second past the sweep's 120 s.
+        now[0] += 25 if kind == "URL" else 21
+        cursor = str(len(asked)) if kind == "URL" and len(asked) < 4 else None
+        return json.dumps({"assets": [], "next_page": cursor}).encode()
+
+    with pytest.raises(TimeoutError):
+        PHISH_FEEDS["chainpatrol"].download(get, key="fake-key", now=CHAINPATROL_NOW, wait=lambda s: None, clock=lambda: now[0])
+    assert asked == [("URL", 30, 30)] * 4 + [("PAGE", 20, 20)]
+
+
 def test_chainpatrol_download_fails_on_a_page_without_next_page():
-    def get(url, data=None, headers=None, timeout=30):
+    def get(url, data=None, headers=None, timeout=30, deadline=300):
         return json.dumps({"assets": []}).encode()
 
     with pytest.raises(KeyError):
