@@ -150,10 +150,20 @@ def test_a_target_variable_from_the_operators_shell_does_not_reach_a_target_that
     assert [(c["cmd"], c["argv"][0]) for c in calls] == [("ssh", PILOT)]
 
 
-@pytest.mark.parametrize("args", [["u5", "pull"], ["pull"], [], ["../deploy/u4", "pull"], ["u4", "restart"]])
-def test_an_unknown_target_or_command_prints_the_usage(ctl, args):
+@pytest.mark.parametrize("args", [
+    ["u5", "pull"], ["pull"], [], ["../deploy/u4", "pull"], ["u4", "restart"],
+    ["c5-pilot", "logs", "10; reboot"], ["c5-pilot", "logs", "-5"],
+    ["c5-pilot", "once", "https://a.test/", "phish;reboot"], ["c5-pilot", "once", "https://a.test/", "Phish"],
+])
+def test_an_unknown_target_command_or_argument_prints_the_usage(ctl, args):
     out, calls = ctl.run(*args)
     assert out.returncode == 2 and "ctl.sh <target> pull" in out.stdout and calls == []
+
+
+def test_logs_asks_the_journal_for_n_lines(ctl):
+    out, calls = ctl.run("c5-pilot", "logs", "20")
+    assert out.returncode == 0, out.stderr
+    assert [(c["cmd"], c["argv"]) for c in calls] == [("ssh", [PILOT, "journalctl", "-u", "livecapture", "-n", "20", "--no-pager"])]
 
 
 def test_u4_pull_and_status_issue_the_commands_they_issued_before_targets(ctl):

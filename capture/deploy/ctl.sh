@@ -65,9 +65,15 @@ deploy)
 	ssh "$HOST" bash /opt/anti-phish/capture/deploy/setup.sh "$target"
 	;;
 status) ssh "$HOST" "$PY status --data $DATA" ;;
-logs) ssh "$HOST" journalctl -u livecapture -n "${2:-100}" --no-pager ;;
+logs)
+	lines=${2:-100}
+	[[ $lines =~ ^[0-9]+$ ]] || usage
+	ssh "$HOST" journalctl -u livecapture -n "$lines" --no-pager
+	;;
 once)
-	ssh "$HOST" "install -d -o capture -g capture /var/lib/livecapture/smoke && $PY once $(printf %q "$2") --data /var/lib/livecapture/smoke --label ${3:-benign}"
+	label=${3:-benign}
+	[[ $label == phish || $label == benign ]] || usage
+	ssh "$HOST" "install -d -o capture -g capture /var/lib/livecapture/smoke && $PY once $(printf %q "$2") --data /var/lib/livecapture/smoke --label $label"
 	;;
 pull)
 	dest="$ROOT/$CTL_PULL"
