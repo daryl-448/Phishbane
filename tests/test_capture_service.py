@@ -118,6 +118,19 @@ def test_a_growing_list_queues_only_its_new_entries(tmp_path):
     assert (task.url, task.source, task.label) == ("https://new.test/", "certpl", "phish") and db.claim() is None
 
 
+def test_a_download_that_lists_nothing_keeps_the_baseline(tmp_path):
+    body = tmp_path / "domains.txt"
+    paths = service.Paths(tmp_path / "data")
+    db = TaskDB(paths.db)
+    feed = service.feeds.Feed(body.as_uri(), parse=service.feeds.parse_domains, new_only=True)
+    for text in ("old-1.test\nold-2.test\n", "<html>Down for maintenance</html>", "old-1.test\nold-2.test\nnew.test\n"):
+        body.write_text(text)
+        service.poll(db, paths, "seal_domain", feed)
+    assert db.summary()["feeds"]["seal_domain"]["ok"] is True
+    task = db.claim()
+    assert task.url == "https://new.test/" and db.claim() is None
+
+
 def test_an_entry_a_list_drops_and_re_adds_is_queued_once(tmp_path):
     body = tmp_path / "config.json"
     paths = service.Paths(tmp_path / "data")

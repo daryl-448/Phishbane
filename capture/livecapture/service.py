@@ -154,6 +154,8 @@ def poll(db: TaskDB, paths: Paths, source: str, feed: feeds.Feed) -> None:
     try:
         content = feeds.fetch(feed.url)
         urls = feed.parse(content.decode("utf-8", "replace"))
+        if not urls:
+            raise ValueError("lists no URL")  # such as an error page served with status 200, which must not be the baseline
     except Exception as e:
         log.warning("feed %s failed: %s", source, e)
         db.polled(source, at, ok=False, error=str(e)[:500])
