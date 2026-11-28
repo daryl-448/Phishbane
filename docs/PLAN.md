@@ -194,6 +194,7 @@ Checks 1 and 3 pass. Check 2 lists 3 mismatches in 50 captures, and the gate set
 ## U5. Event-driven risk model
 
 - [ ] Replay each captured timeline through stage 1, the brand check, and an event model. Record the risk after each event.
+  - Train and val are replayed, scored, fitted, and picked (Val results, below). Test waits for its window to end at 2026-12-05 08:41:29 UTC. Then `ctl.sh pull`, commit the test manifest, draw and label the blind sample, replay and score test once, and hand check the flagged benign pages.
 - [x] Before U5 uses stage-1 scores, refit `stack` with folds that keep pages of one kit together, and check on val whether its thresholds transfer better (U3).
   - Done on 2026-11-28 as the run `url_html_dom_trees_kit`. `kit_groups` in `antiphish/stage1.py` joins rows that share the five counts U3 used or the exact set of DOM path keys, transitively. On train, 69.6% of phish share a kit with another row, and the largest kit holds 1,288 Webflow pages. Adding the registered domain would join 16% of train into one kit, so the rule leaves it out. `url_html_dom_trees` keeps its random folds and its pickle, because C2 scores its held-out parts with that model.
   - On val, the kit run scores 0.9331 ROC AUC up to FPR 1e-2 against 0.9305, a paired difference of +0.0026 [-0.0018, +0.0068]. The rule written before the run kept kit folds unless this interval sat below zero. The trees ran 363 iterations against 240.
@@ -273,6 +274,25 @@ The primary population is the sampled `credential` pages. `unsure` pages are lef
 ### Val results (2026-11-28)
 
 **Val labels.** `scripts/u5_labels.py sample --split val --seed 2` drew 100 population phish and 40 population benign captures into one blind sheet, and a Codex labeller labelled all 140. Of the 100 phish, 30 are `credential` (Wilson 95% interval 22% to 40%), 29 `scam`, 22 `not`, and 19 `unsure`. Most `unsure` pages are complete login pages of real services, such as BECU, Instagram, and PayPal, and Uniswap pages that show a connect button but no signing request. The 40 benign cards hold 33 `not`, 7 `unsure`, and no `credential` or `scam`. `runs/u5/labels-val.tsv` and `runs/u5/labels-val-samples.tsv` hold the labels, and `runs/u5/labels-val-key.tsv` the key. The protocol's guess of 60% `credential` was too high, so the test sample doubled to 800 before any test capture was drawn. Feed labels on `val` count the 22 `not` pages as phish, which is why the hand labels carry the test number.
+
+**Picks.** `scripts/u5_fit.py` fitted every candidate on train population captures and picked on val, by the protocol's rule. The picks are frozen in `runs/u5/select.json`, and the fitted models in `runs/u5/models.pkl`, SHA-256 `a05d652d53168f613ac8d17fd4fbe0720ca3d7d30bb77e7940ce67cc213b8b92`. The stage-1 run is `url_html`, with a val ROC AUC up to FPR 1e-2 of 0.695, against 0.681 for `url_html_dom_trees` and 0.675 for `url_html_dom_trees_kit`. On PhreshPhish the order was the reverse. All three capture models picked boosted trees with the brand block, at 0.748 for `static-at-load`, 0.763 for `static-timeline`, and 0.854 for `event`. The population holds 14,956 benign captures in 6,799 site groups and 1,545 phish in 535 kit groups on train, and 5,605 benign captures in 2,566 site groups and 604 phish in 250 kit groups on val. Each val threshold leaves 5 benign captures above it at FPR 1e-3 and 56 at 1e-2.
+
+**Val numbers.** The picks and thresholds were made on these captures, so the numbers below are optimistic. `scripts/u5_evaluate.py --split val --labels runs/u5/labels-val.tsv` gives them.
+
+| Phish set | Model | TPR at 1e-3 | TPR at 1e-2 |
+| --- | --- | --- | --- |
+| Feed labels, 604 in 250 kit groups | `stage1-at-load` | 0.225 [0.134, 0.363] | 0.515 [0.391, 0.630] |
+| | `static-at-load` | 0.273 [0.148, 0.470] | 0.624 [0.519, 0.726] |
+| | `static-timeline` | 0.267 [0.164, 0.478] | 0.664 [0.549, 0.747] |
+| | `event` | 0.593 [0.296, 0.712] | 0.790 [0.712, 0.853] |
+| Hand-labelled `credential`, 30 in 18 kit groups | `stage1-at-load` | 0.267 [0.032, 0.577] | 0.667 [0.414, 0.857] |
+| | `event` | 0.767 [0.231, 0.900] | 0.867 [0.696, 0.974] |
+
+On feed labels, `event` minus `stage1-at-load` is +0.368 [+0.105, +0.501] at 1e-3, and `event` minus `static-timeline` is +0.326 [+0.054, +0.443]. `static-timeline` minus `static-at-load` is -0.007 [-0.098, +0.143], so the later snapshot adds nothing measurable. On the 30 `credential` captures, `event` minus `stage1-at-load` is +0.500 [+0.022, +0.731] at 1e-3. On the 262 feed phish of kits unseen in train, `event` catches 0.408 at 1e-3 and `stage1-at-load` 0.218.
+
+**What carries the event model.** `prototypes/u5-event-risk/event_importance.py` shuffles one block of inputs across val points, 5 times per block, and scores the picked `event` model again. Shuffling the stage-1 score drops val ROC AUC up to 1e-2 from 0.854 to 0.543. The request counts drop it by 0.090, and the hand-labelled `credential` TPR at the val 1e-3 threshold from 0.767 to 0.467. The API call counts drop it by 0.060, and that TPR to 0.473. DOM mutations drop it by 0.043, the brand block by 0.042, the credential-field events by 0.027, and load timing by 0.006. Documents and navigations change nothing. So the gain comes from how many requests of each kind a page makes and which browser APIs it calls, not from load timing.
+
+**The cost shows on not-found pages.** At the 1e-3 thresholds, `event` flags 122 of the 3,030 benign `notfound` captures on val (4.0%), against 20 to 26 for the other three models. These pages are outside the population, so the primary number does not see them, but an extension would. `event` also flags 15 of the 22 hand-labelled `not` population phish at 1e-3, such as parked and placeholder pages, against 4 for `stage1-at-load`. The likely cause is the feed labels. They call such pages phish, and `event` learns that a page that loads little is phish. The test report must give the `notfound` slice next to the primary number.
 
 ## U6. Extension
 
