@@ -332,12 +332,23 @@ def test_hook_follows_pages_that_reshape_their_provider(load):
         eth | {"method": "eth_sendTransaction", "chain": "0x89", "to": "self"},
         # A page's wrapper around request gives one request, not two.
         eth | {"method": "eth_chainId"},
+        # So does each facade that passes the request on.
+        *[eth | {"method": "eth_blockNumber"}] * 4,
+        # A wallet's address and chain from before the page asked.
+        eth | {"method": "eth_sendTransaction", "chain": "0x38", "to": "self"},
         eth | {"method": "eth_chainId"},
     ]
     assert out["helper"] == [True, 7] and out["solana"] is True
     assert out["frozen"] == [True, True, "0x89"]
     page = json.dumps([e for e in s.events if e["src"] == "page"]).lower()
-    assert not any(c * 20 in page for c in ("1a", "2b", "3c", "4d"))
+    assert not any(c * 20 in page for c in ("1a", "2b", "3c", "4d", "5e"))
+
+
+def test_grid_seen_while_parsing_becomes_wallet_secrets(load):
+    # The script after the sixth input lets the hook see half the grid, before the phrase words further down.
+    events = doc_events(load("hook_grid_parse.html"), "/hook_grid_parse.html")
+    latest = {e["id"]: e["kind"] for e in events if e["type"] == "credential_field"}
+    assert latest == {f"w{i}": "wallet_secret" for i in range(1, 13)}
 
 
 def test_legacy_solana_calls_through_both_globals(load):

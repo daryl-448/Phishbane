@@ -6,6 +6,7 @@
 // Pages that reshape the provider they get. Each part has its own window.ethereum and its own account, because the
 // hook knows connected accounts realm-wide.
 const R1 = '0x' + '1a'.repeat(20), R2 = '0x' + '2b'.repeat(20), R3 = '0x' + '3c'.repeat(20), R4 = '0x' + '4d'.repeat(20);
+const R5 = '0x' + '5e'.repeat(20);
 const tx = (p, to) => p.request({ method: 'eth_sendTransaction', params: [{ to, data: '0x' }] });
 
 finish(async () => {
@@ -65,6 +66,28 @@ finish(async () => {
   const solana = { isPhantom: true };
   Object.defineProperty(window.phantom, 'solana', { value: solana });
   out.solana = window.phantom.solana === solana;
+
+  // Facades that pass each request on to the hooked provider: one call each.
+  window.ethereum = fixtureProvider();
+  const inner = window.ethereum;
+  const facades = [
+    { request: (a) => inner.request(a) }, { request: inner.request }, { ...inner }, new Proxy(inner, {}),
+  ];
+  for (const facade of facades) {
+    window.ethereum = facade;
+    await window.ethereum.request({ method: 'eth_blockNumber' });
+  }
+
+  // A wallet connected before the page asked, which announces its chain when it connects.
+  const handlers = {};
+  window.ethereum = {
+    selectedAddress: R5,
+    on(event, fn) { handlers[event] = fn; return this; },
+    request: () => Promise.resolve(null),
+  };
+  const preconnected = window.ethereum;
+  handlers.connect({ chainId: '0x38' });
+  await tx(preconnected, R5);
 
   // A provider that is frozen before the page gets it.
   window.ethereum = Object.freeze(fixtureProvider());

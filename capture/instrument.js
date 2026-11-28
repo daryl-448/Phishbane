@@ -8,7 +8,7 @@
 
   // Originals, saved before page scripts run so later overwrites cannot break the transport.
   const R = Reflect, apply = R.apply, construct = R.construct, ProxyC = Proxy, WM = WeakMap;
-  const wmGet = WM.prototype.get, wmSet = WM.prototype.set, wmHas = WM.prototype.has;
+  const wmGet = WM.prototype.get, wmSet = WM.prototype.set, wmHas = WM.prototype.has, wmDelete = WM.prototype.delete;
   const create = Object.create, keys = Object.keys, getDesc = Object.getOwnPropertyDescriptor, defProp = Object.defineProperty;
   const dispatch = EventTarget.prototype.dispatchEvent, listen = EventTarget.prototype.addEventListener;
   const CE = CustomEvent, stringify = JSON.stringify, MO = MutationObserver, observe = MO.prototype.observe;
@@ -274,13 +274,16 @@
       ...(kind === 'wallet_secret' ? { secret: secretOf(namesOf(el)) || 'phrase' } : null),
     });
   };
-  const consider = (d, el, via, b) => {
-    if (apply(wmHas, d.fields, [el])) return;
+  // A field is reported once. The scan at the end of parsing reports a field again when the whole document makes it a
+  // wallet_secret, as a grid that the parser had only partly built, or phrase words further down, do.
+  const consider = (d, el, via, b, again) => {
+    const had = apply(wmGet, d.fields, [el]);
+    if (had && (!again || had === 'wallet_secret')) return;
     const kind = kindOf(el, b);
-    if (!kind) return;
+    if (!kind || (had && kind !== 'wallet_secret')) return;
     const vis = visible(el);
     apply(wmSet, d.fields, [el, kind]);
-    if (!vis) { d.hidden[d.hidden.length] = el; if (!d.hiddenTimer) pollHidden(d); }
+    if (!vis && !had) { d.hidden[d.hidden.length] = el; if (!d.hiddenTimer) pollHidden(d); }
     fieldEvent(d, el, kind, vis, via);
   };
   const checkHidden = (d) => {
@@ -301,9 +304,9 @@
       if (d.hidden.length) pollHidden(d);
     }), 1000]);
   };
-  const scan = (d, via) => {
+  const scan = (d, via, again) => {
     const all = apply(dqsa, document, ['input,textarea']), b = batch();
-    for (let i = 0; i < all.length; i++) consider(d, all[i], via, b);
+    for (let i = 0; i < all.length; i++) consider(d, all[i], via, b, again);
   };
 
   // DOM mutations, summed over windows of at most 250 ms.
@@ -538,6 +541,7 @@
       return null;
     }
     if (h.role !== 'evm' || !EVM_CALLS[key]) return null;
+    try { addAccounts([rGet(h.real, 'selectedAddress', h.real)]); } catch (e) {} // a wallet connected before the page asked
     const calls = evmCalls(key, args), fs = [];
     for (let i = 0; i < calls.length; i++) {
       const f = walletRequest(h.surface, calls[i][0]);
@@ -564,7 +568,8 @@
 
   // A wallet announces accounts and chain changes to listeners before it answers the request that caused them. The hook
   // listens on the real provider before the page can listen through a proxy, so a page listener's request sees them.
-  // A page's removeAllListeners also removes the hook's listeners, so the hook listens again after it.
+  // A page's removeAllListeners also removes the hook's listeners, so the hook listens again after it. The connect event
+  // carries the chain.
   const watched = new WM();
   const watch = (real, again) => {
     if (!again && apply(wmHas, watched, [real])) return;
@@ -572,8 +577,10 @@
     try {
       const subscribe = rGet(real, 'on', real);
       if (typeof subscribe !== 'function') return;
+      const setChain = (c) => { const id = hexChain(c); if (id) apply(wmSet, chains, [real, id]); };
       apply(subscribe, real, ['accountsChanged', guard(addAccounts)]);
-      apply(subscribe, real, ['chainChanged', guard((c) => { const id = hexChain(c); if (id) apply(wmSet, chains, [real, id]); })]);
+      apply(subscribe, real, ['chainChanged', guard(setChain)]);
+      apply(subscribe, real, ['connect', guard((info) => { if (obj(info)) setChain(info.chainId); })]);
     } catch (e) {}
   };
 
@@ -583,6 +590,9 @@
   // Functions the page sets on a proxy are page code. The proxy hands them back unwrapped, so a page wrapper around a
   // provider method records the call once, through the original method it wraps.
   const pageFns = new WM();
+  // Request objects whose hooked call is running. A page facade that passes the same object on to another hooked method
+  // makes one call, so only the outer method records it. A listener that the call runs makes its own request object.
+  const inFlight = new WM();
   const pageSets = (v) => { if (typeof v === 'function') apply(wmSet, pageFns, [v, 1]); };
   const childRole = (role, key) => {
     if (role === 'phantom') return key === 'solana' ? 'solana' : null;
@@ -605,9 +615,11 @@
       if (cached && cached[0] === fn) return cached[1];
       const w = new ProxyC(fn, {
         apply(t, self, args) {
-          let learnAs = null;
-          try { learnAs = record(h, key, args, t); } catch (e) {}
-          const r = apply(t, real, args);
+          const a0 = args[0], outer = obj(a0) && !apply(wmHas, inFlight, [a0]);
+          let learnAs = null, r;
+          if (outer || !obj(a0)) try { learnAs = record(h, key, args, t); } catch (e) {}
+          if (outer) apply(wmSet, inFlight, [a0, 1]);
+          try { r = apply(t, real, args); } finally { if (outer) apply(wmDelete, inFlight, [a0]); }
           if (learnAs) learn(real, learnAs, r);
           if (role === 'evm' && key === 'removeAllListeners') watch(real, true);
           return r === real ? p : r;
@@ -788,7 +800,7 @@
     const mine = (fn) => (e) => { if (d === doc) fn(e); };
     send(d, 'doc_start', { url: location.href, top: W === W.top, referrer: document.referrer });
     apply(observe, new MO(onMutations(d)), [document, { childList: true, subtree: true, attributes: true }]);
-    on(document, 'DOMContentLoaded', mine(() => { send(d, 'dom_ready'); scan(d, 'parse'); }));
+    on(document, 'DOMContentLoaded', mine(() => { send(d, 'dom_ready'); scan(d, 'parse', true); }));
     on(W, 'load', mine(() => send(d, 'load')));
     on(W, 'pagehide', mine(() => { flushCounts(d); send(d, 'pagehide'); }));
     on(document, 'focus', mine((e) => {
