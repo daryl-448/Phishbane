@@ -1,0 +1,34 @@
+<!doctype html>
+<html><head><title>Portfolio</title></head>
+<body>
+<pre id="out"></pre>
+<script>
+// A kit asks balance services what an address holds before it builds a request: JSON-RPC, single and batched, and
+// REST APIs. The tests route this page's own host as a balance service.
+const A = '0x52908400098527886E0F7030069857D2E4169EE7';
+const TOKEN = '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48';
+const rpc = (body) => fetch('/rpc', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  .then((r) => r.text(), String);
+const get = (path) => fetch(path).then((r) => (r.ok ? r.text() : 'status ' + r.status), String);
+(async () => {
+  const out = {
+    single: await rpc({ jsonrpc: '2.0', id: 1, method: 'eth_getBalance', params: [A, 'latest'] }),
+    batch: await rpc([
+      { jsonrpc: '2.0', id: 2, method: 'eth_call', params: [{ to: TOKEN, data: '0x70a08231' + A.slice(2).padStart(64, '0') }, 'latest'] },
+      { jsonrpc: '2.0', id: 3, method: 'alchemy_getTokenBalances', params: [A, 'erc20'] },
+      { jsonrpc: '2.0', id: 4, method: 'ankr_getAccountBalance', params: { blockchain: ['eth'], walletAddress: A } },
+    ]),
+    mixed: await rpc([
+      { jsonrpc: '2.0', id: 5, method: 'eth_chainId', params: [] },
+      { jsonrpc: '2.0', id: 6, method: 'eth_getBalance', params: [A, 'latest'] },
+    ]),
+    erc20: await get(`/api/v2.2/${A}/erc20?chain=eth`),
+    tokens: await get(`/api/v2.2/wallets/${A}/tokens?chain=eth`),
+    balance: await get(`/api/v2.2/${A}/balance?chain=eth`),
+    nfts: await get(`/api/v2/chain/ethereum/account/${A}/nfts`),
+    covalent: await get(`/v1/eth-mainnet/address/${A}/balances_v2/`),
+  };
+  document.getElementById('out').textContent = JSON.stringify(out);
+})();
+</script>
+</body></html>

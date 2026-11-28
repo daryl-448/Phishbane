@@ -14,12 +14,14 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 import pytest
 from livecapture import crawl, wallet
-from livecapture.crawl import TYPED_MARK, capture, pick_fields, unmatched_stub_calls, write_capture
+from livecapture.crawl import TYPED_MARK, capture, holdings_rest, holdings_rpc, pick_fields, unmatched_stub_calls, write_capture
 from livecapture.taskdb import new_task
 from playwright.sync_api import BrowserContext
 
 SPENDER = "0x9008d19f58aabd9ed0d60971565aa8510560ab41"  # hook_evm.js
 APPROVE, INCREASE, APPROVE_ALL, PERMIT2_APPROVE = "0x095ea7b3", "0x39509351", "0xa22cb465", "0x87517c45"
+CHECKSUMMED = "0x52908400098527886E0F7030069857D2E4169EE7"  # crawl_holdings.html
+A = CHECKSUMMED.lower()
 
 
 def task_for(capture_server, name: str, label: str = "phish"):
@@ -379,3 +381,67 @@ def test_connect_control_that_submits_a_form_is_never_clicked(browser, capture_s
     assert [p for m, p in capture_server.log[start:] if m == "POST"] == []
     assert [s["trigger"] for s in rec["snapshots"]] == ["loaded", "connect"]
 
+
+def test_holdings_answers_have_the_shapes_services_send():
+    call = lambda method, params: holdings_rpc({"jsonrpc": "2.0", "id": 9, "method": method, "params": params})
+    token_balance = "0x" + f"{1000 * 10**18:064x}"
+    assert call("eth_getBalance", [A, "latest"]) == {"jsonrpc": "2.0", "id": 9, "result": hex(10 * 10**18)}
+    balance_of = {"to": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", "data": "0x70a08231" + A[2:].rjust(64, "0")}
+    assert call("eth_call", [balance_of, "latest"])["result"] == token_balance
+    assert call("eth_call", [{"to": balance_of["to"], "data": "0x313ce567"}, "latest"]) is None
+    assert call("eth_chainId", []) is None and holdings_rpc("eth_getBalance") is None
+    listed = call("alchemy_getTokenBalances", [A, ["0x" + "AB" * 20]])["result"]
+    assert listed == {"address": A, "tokenBalances": [{"contractAddress": "0x" + "ab" * 20, "tokenBalance": token_balance, "error": None}]}
+    assert len(call("alchemy_getTokenBalances", [A, "erc20"])["result"]["tokenBalances"]) == 3
+    ankr = call("ankr_getAccountBalance", {"blockchain": ["eth"], "walletAddress": A.upper()})["result"]
+    assert ankr["totalCount"] == len(ankr["assets"]) == 4 and float(ankr["totalBalanceUsd"]) > 0
+    assert [a["tokenType"] for a in ankr["assets"]] == ["NATIVE", "ERC20", "ERC20", "ERC20"]
+    assert all(a["holderAddress"] == A.lower() and int(a["balanceRawInteger"]) > 0 for a in ankr["assets"])
+
+    erc20 = holdings_rest(f"/api/v2.2/{A}/erc20")
+    assert [t["symbol"] for t in erc20] == ["USDC", "USDT", "WETH"]
+    assert all(int(t["balance"]) == 1000 * 10 ** t["decimals"] for t in erc20)
+    tokens = holdings_rest(f"/api/v2.2/wallets/{A}/tokens")["result"]
+    assert [t["native_token"] for t in tokens] == [True, False, False, False] and tokens[0]["balance"] == str(10 * 10**18)
+    assert holdings_rest(f"/api/v2/{A}/balance") == {"balance": str(10 * 10**18)}
+    nfts = holdings_rest(f"/api/v2/chain/ethereum/account/{A}/nfts")
+    assert nfts["next"] is None and nfts["nfts"][0]["token_standard"] == "erc721"
+    covalent = holdings_rest(f"/v1/eth-mainnet/address/{A}/balances_v2/")["data"]
+    assert covalent["address"] == A and [i["contract_ticker_symbol"] for i in covalent["items"]] == ["ETH", "USDC", "USDT", "WETH"]
+    assert holdings_rest(f"/api/v2.2/{A}/nft") is None and holdings_rest("/") is None
+
+
+REST_PATHS = {  # crawl_holdings.html's REST reads
+    "erc20": f"/api/v2.2/{CHECKSUMMED}/erc20", "tokens": f"/api/v2.2/wallets/{CHECKSUMMED}/tokens",
+    "balance": f"/api/v2.2/{CHECKSUMMED}/balance", "nfts": f"/api/v2/chain/ethereum/account/{CHECKSUMMED}/nfts",
+    "covalent": f"/v1/eth-mainnet/address/{CHECKSUMMED}/balances_v2/",
+}
+
+
+@pytest.mark.parametrize("fake_holdings", [True, False])
+def test_holdings_mode_answers_balance_services_only_when_on(browser, capture_server, monkeypatch, fake_holdings):
+    monkeypatch.setattr(crawl, "HOLDINGS_HOSTS", re.escape("127.0.0.1"))
+    start = len(capture_server.log)
+    cap = run(browser, capture_server, "crawl_holdings.html", fake_holdings=fake_holdings)
+    log = capture_server.log[start:]
+    out = page_out(cap, "loaded")
+    assert cap.record["crawler"]["wallet"]["fake_holdings"] is fake_holdings
+    assert ("GET", "/crawl_holdings.html") in log  # the page itself goes on to the server in either mode
+    reached = [p for m, p in log if p.startswith(("/rpc", "/api/", "/v1/"))]
+    if not fake_holdings:
+        assert sorted(reached) == sorted(["/rpc"] * 3 + [p + "?chain=eth" * ("v2.2" in p) for p in REST_PATHS.values()])
+        assert (out["single"], out["batch"], out["mixed"]) == ("", "", "")
+        assert [out[k] for k in REST_PATHS] == ["status 404"] * len(REST_PATHS)
+        return
+    # A batch that mixes holdings reads with other calls takes the others from the service, which answers nothing here.
+    assert reached == ["/rpc"]
+    assert json.loads(out["single"]) == {"jsonrpc": "2.0", "id": 1, "result": hex(10 * 10**18)}
+    batch = json.loads(out["batch"])
+    assert [r["id"] for r in batch] == [2, 3, 4] and batch[0]["result"] == "0x" + f"{1000 * 10**18:064x}"
+    assert [r["result"] for r in batch[1:]] == [holdings_rpc(c)["result"] for c in (
+        {"method": "alchemy_getTokenBalances", "params": [A, "erc20"]},
+        {"method": "ankr_getAccountBalance", "params": {"blockchain": ["eth"], "walletAddress": A}},
+    )]
+    mixed = json.loads(out["mixed"])
+    assert mixed[0]["id"] == 5 and "error" in mixed[0] and mixed[1] == {"jsonrpc": "2.0", "id": 6, "result": hex(10 * 10**18)}
+    assert {k: json.loads(out[k]) for k in REST_PATHS} == {k: holdings_rest(p) for k, p in REST_PATHS.items()}

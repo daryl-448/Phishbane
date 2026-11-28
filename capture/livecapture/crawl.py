@@ -18,7 +18,8 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from urllib.parse import quote
+from typing import NamedTuple
+from urllib.parse import quote, urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
@@ -159,6 +160,8 @@ class Session:
         # One key per context, so every frame and page of the capture sees one address.
         self.wallet = wallet.new_wallet()
         self.context.add_init_script(FORWARDER + wallet.stub_script(self.wallet, fake_holdings=fake_holdings) + INSTRUMENT)
+        if fake_holdings:
+            self.context.route(re.compile(rf"^https?://{HOLDINGS_HOSTS}(?::\d+)?/"), _fake_holdings)
         self.context.on("request", self._on_request)
         self.context.on("response", self._on_response)
         self.context.on("page", lambda page: page.on("download", self._on_download))
@@ -557,6 +560,172 @@ class _Protocol:
         for ch in value:
             self.page.keyboard.type(ch)
             self.page.wait_for_timeout(self.left(self.rng.uniform(0.06, 0.12)))
+
+
+# Holdings mode, a candidate for the C5 pilot: balance services that drainer kits ask about an address before they
+# build a request. Only this mode routes them, because a route turns off the context's HTTP cache.
+HOLDINGS_HOSTS = (
+    r"(?:[\w-]+\.)*(?:alchemy\.com|alchemyapi\.io|infura\.io|ankr\.com|quiknode\.pro|quicknode\.com|llamarpc\.com"
+    r"|publicnode\.com|cloudflare-eth\.com|moralis\.io|opensea\.io|covalenthq\.com)"
+)
+
+
+class Holding(NamedTuple):
+    contract: str
+    symbol: str
+    name: str
+    decimals: int
+    amount: int
+    usd: float
+
+    @property
+    def raw(self) -> int:
+        return self.amount * 10**self.decimals
+
+
+# What the faked services report. The first row is the chain's own coin, as the stub's eth_getBalance reports it.
+HOLDINGS = (
+    Holding("0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "ETH", "Ether", 18, 10, 3500),
+    Holding("0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", "USDC", "USD Coin", 6, 1000, 1),
+    Holding("0xdac17f958d2ee523a2206206994597c13d831ec7", "USDT", "Tether USD", 6, 1000, 1),
+    Holding("0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2", "WETH", "Wrapped Ether", 18, 1000, 3500),
+)
+TOKEN_BALANCE = f"0x{1000 * 10**18:064x}"  # balanceOf for any token, as the stub answers it
+NFT = "0xbc4ca0eda7647a8ab7c2061c2e118a18a936f13d"
+
+
+def _fake_holdings(route) -> None:
+    """Holdings mode's route: answer the holdings reads of a balance service, and send every other request on."""
+    request = route.request
+    try:
+        if request.method == "POST":
+            body = _rpc_body(route)
+        elif request.method == "GET":
+            body = holdings_rest(urlsplit(request.url).path)
+        else:
+            body = None
+    except Exception:  # a page's request body this mode cannot read goes on unanswered
+        body = None
+    try:
+        if body is None:
+            route.continue_()
+        else:
+            origin = request.header_value("origin")
+            route.fulfill(json=body, headers={"access-control-allow-origin": origin or "*", "access-control-allow-credentials": "true"})
+    except PlaywrightError:
+        pass  # the page or its context closed
+
+
+def _rpc_body(route):
+    """The answer to a JSON-RPC request, single or batch, whose holdings reads are faked, or None when it has none. A
+    batch that mixes them with other calls takes the other answers from the service itself."""
+    payload = json.loads(route.request.post_data or "null")
+    calls = payload if isinstance(payload, list) else [payload]
+    answers = [holdings_rpc(c) for c in calls]
+    if all(a is None for a in answers):
+        return None
+    if None in answers:
+        try:
+            real = route.fetch().json()
+        except (PlaywrightError, ValueError):
+            real = None
+        by_id = {r.get("id"): r for r in (real if isinstance(real, list) else [real]) if isinstance(r, dict)}
+        error = {"code": -32603, "message": "Internal error"}
+        answers = [a or by_id.get(c.get("id")) or {"jsonrpc": "2.0", "id": c.get("id"), "error": error} for c, a in zip(calls, answers)]
+    return answers if isinstance(payload, list) else answers[0]
+
+
+def holdings_rpc(call) -> dict | None:
+    """Holdings mode's JSON-RPC response to one call, or None for a call it does not fake."""
+    if not isinstance(call, dict):
+        return None
+    method, params = call.get("method"), call.get("params")
+    first = params[0] if isinstance(params, list) and params else None
+    if method == "eth_getBalance":
+        result = hex(HOLDINGS[0].raw)
+    elif method == "eth_call" and isinstance(first, dict) and str(first.get("data") or first.get("input") or "").lower().startswith("0x70a08231"):
+        result = TOKEN_BALANCE
+    elif method == "alchemy_getTokenBalances" and isinstance(first, str):
+        listed = params[1] if len(params) > 1 and isinstance(params[1], list) else [h.contract for h in HOLDINGS[1:]]
+        balances = [{"contractAddress": str(t).lower(), "tokenBalance": TOKEN_BALANCE, "error": None} for t in listed]
+        result = {"address": first.lower(), "tokenBalances": balances}
+    elif method == "ankr_getAccountBalance" and isinstance(params, dict):
+        result = _ankr_balance(str(params.get("walletAddress", "")).lower())
+    else:
+        return None
+    return {"jsonrpc": "2.0", "id": call.get("id"), "result": result}
+
+
+def _ankr_balance(address: str) -> dict:
+    assets = [
+        {
+            "blockchain": "eth", "tokenName": h.name, "tokenSymbol": h.symbol, "tokenDecimals": h.decimals,
+            "tokenType": "NATIVE" if i == 0 else "ERC20", **({} if i == 0 else {"contractAddress": h.contract}),
+            "holderAddress": address, "balance": str(h.amount), "balanceRawInteger": str(h.raw),
+            "balanceUsd": str(h.amount * h.usd), "tokenPrice": str(h.usd), "thumbnail": "",
+        }
+        for i, h in enumerate(HOLDINGS)
+    ]
+    return {"totalBalanceUsd": str(sum(h.amount * h.usd for h in HOLDINGS)), "totalCount": len(assets), "assets": assets, "nextPageToken": ""}
+
+
+def _moralis_erc20(address: str) -> list:
+    return [
+        {"token_address": h.contract, "symbol": h.symbol, "name": h.name, "logo": None, "thumbnail": None,
+         "decimals": h.decimals, "balance": str(h.raw), "possible_spam": False, "verified_contract": True}
+        for h in HOLDINGS[1:]
+    ]
+
+
+def _moralis_tokens(address: str) -> dict:
+    total = sum(h.amount * h.usd for h in HOLDINGS)
+    result = [
+        {"token_address": h.contract, "symbol": h.symbol, "name": h.name, "logo": None, "thumbnail": None,
+         "decimals": h.decimals, "balance": str(h.raw), "possible_spam": False, "verified_contract": True,
+         "balance_formatted": str(h.amount), "usd_price": h.usd, "usd_value": h.amount * h.usd, "native_token": i == 0,
+         "portfolio_percentage": round(100 * h.amount * h.usd / total, 2)}
+        for i, h in enumerate(HOLDINGS)
+    ]
+    return {"cursor": None, "page": 0, "page_size": 100, "result": result}
+
+
+def _opensea_nfts(address: str) -> dict:
+    nft = {
+        "identifier": "1", "collection": "boredapeyachtclub", "contract": NFT, "token_standard": "erc721", "name": "#1",
+        "description": None, "image_url": None, "metadata_url": None, "opensea_url": f"https://opensea.io/assets/ethereum/{NFT}/1",
+        "updated_at": "2026-11-01T00:00:00.000000", "is_disabled": False, "is_nsfw": False,
+    }
+    return {"nfts": [nft], "next": None}
+
+
+def _covalent_balances(address: str) -> dict:
+    items = [
+        {"contract_decimals": h.decimals, "contract_name": h.name, "contract_ticker_symbol": h.symbol,
+         "contract_address": h.contract, "native_token": i == 0, "type": "cryptocurrency", "is_spam": False,
+         "balance": str(h.raw), "quote_rate": h.usd, "quote": h.amount * h.usd}
+        for i, h in enumerate(HOLDINGS)
+    ]
+    data = {"address": address, "quote_currency": "USD", "chain_id": 1, "chain_name": "eth-mainnet", "items": items}
+    return {"data": data, "error": False, "error_message": None, "error_code": None}
+
+
+_ADDRESS = r"(0x[0-9a-fA-F]{40})"
+# URL path -> the answer of a balance service's REST API: Moralis, OpenSea, Covalent.
+HOLDINGS_REST = (
+    (re.compile(rf"/wallets/{_ADDRESS}/tokens/?$"), _moralis_tokens),
+    (re.compile(rf"/{_ADDRESS}/erc20/?$"), _moralis_erc20),
+    (re.compile(rf"/{_ADDRESS}/balance/?$"), lambda address: {"balance": str(HOLDINGS[0].raw)}),
+    (re.compile(rf"/api/v2/chain/[^/]+/account/{_ADDRESS}/nfts/?$"), _opensea_nfts),
+    (re.compile(rf"/v1/[^/]+/address/{_ADDRESS}/balances_v2/?$"), _covalent_balances),
+)
+
+
+def holdings_rest(path: str) -> dict | list | None:
+    """Holdings mode's answer to a GET of this URL path, or None for a path it does not fake."""
+    for rx, answer in HOLDINGS_REST:
+        if m := rx.search(path):
+            return answer(m[1].lower())
+    return None
 
 
 def capture(
