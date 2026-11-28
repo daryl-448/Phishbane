@@ -76,12 +76,12 @@ def ctl(tmp_path):
         (bin_dir / name).chmod(0o755)
     log = tmp_path / "calls.jsonl"
 
-    def run(*args, now="2026-11-29T00:00:00Z"):
+    def run(*args, now="2026-11-29T00:00:00Z", env=None):
         # A home without ssh keys and no agent, in case a real ssh ever runs.
         env = {k: v for k, v in os.environ.items() if k not in ("CHAIN_PATROL_API", "SSH_AUTH_SOCK")} | {
             "PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(tmp_path), "SHIM_LOG": str(log),
             "SHIM_NOW": str(int(datetime.fromisoformat(now).timestamp())),
-        }
+        } | (env or {})
         out = subprocess.run(
             ["bash", str(deploy / "ctl.sh"), *args], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
             timeout=60,
@@ -142,6 +142,12 @@ def test_u4_once_refuses_before_its_time_and_runs_after_it(ctl):
     assert [(c["cmd"], c["argv"]) for c in calls] == [
         ("ssh", [U4, f"install -d -o capture -g capture {smoke} && {PY} once https://a.test/ --data {smoke} --label phish"])
     ]
+
+
+def test_a_target_variable_from_the_operators_shell_does_not_reach_a_target_that_leaves_it_unset(ctl):
+    out, calls = ctl.run("c5-pilot", "once", "https://a.test/", env={"CTL_FROZEN_UNTIL": "2099-01-01T00:00:00Z"})
+    assert out.returncode == 0, out.stderr
+    assert [(c["cmd"], c["argv"][0]) for c in calls] == [("ssh", PILOT)]
 
 
 @pytest.mark.parametrize("args", [["u5", "pull"], ["pull"], [], ["../deploy/u4", "pull"], ["u4", "restart"]])

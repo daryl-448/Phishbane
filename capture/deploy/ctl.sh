@@ -18,6 +18,8 @@ DEPLOY=$(dirname "$0")
 target=${1:-}
 [[ $target =~ ^[A-Za-z0-9_-]+$ && -f $DEPLOY/$target.env ]] || usage
 shift
+# A value from the operator's shell must not stand in for one that the target file leaves out.
+unset CTL_HOST CTL_PULL CTL_FROZEN_UNTIL LIVECAPTURE_DATA LIVECAPTURE_ARGS
 # shellcheck source=/dev/null
 source "$DEPLOY/$target.env"
 HOST=$CTL_HOST
