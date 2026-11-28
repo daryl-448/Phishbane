@@ -1,10 +1,20 @@
 #!/usr/bin/env bash
-# Provision the capture droplet and restart the crawler. Run as root on the droplet; ctl.sh deploy calls it.
-# Every step checks what already exists, so a second run changes nothing but the code and the service.
+# Provision a capture droplet for a target and restart the crawler. Run as root on the droplet as
+# `setup.sh <target>`, which ctl.sh deploy does. Every step checks what already exists, so a second run changes nothing
+# but the code, the target, and the service.
 set -euo pipefail
 
 CODE=/opt/anti-phish/capture
-DATA=/srv/capture
+TARGET=${1:-}
+if [[ ! $TARGET =~ ^[A-Za-z0-9_-]+$ || ! -f $CODE/deploy/$TARGET.env ]]; then
+	echo "usage: setup.sh <target>, with a target file in $CODE/deploy" >&2
+	exit 2
+fi
+# shellcheck source=/dev/null
+source "$CODE/deploy/$TARGET.env"
+DATA=$LIVECAPTURE_DATA
+# The unit may write only under /srv/capture and the capture user's home.
+[[ $DATA == /srv/capture || $DATA == /srv/capture/* ]] || { echo "setup.sh: $DATA is not under /srv/capture" >&2; exit 1; }
 HOME_DIR=/var/lib/livecapture
 # The virtual environment and the browser belong to root, so a browser escape running as capture cannot change them.
 ENVS=(UV_PROJECT_ENVIRONMENT=/opt/anti-phish/venv UV_PYTHON_DOWNLOADS=never PLAYWRIGHT_BROWSERS_PATH=/opt/anti-phish/ms-playwright)
@@ -32,7 +42,7 @@ if [ ! -x /usr/local/bin/uv ]; then
 fi
 
 id capture >/dev/null 2>&1 || useradd --system --home-dir "$HOME_DIR" --create-home --shell /usr/sbin/nologin capture
-install -d -o capture -g capture "$HOME_DIR" "$DATA" "$DATA/feeds" "$DATA/feeds/tranco"
+install -d -o capture -g capture "$HOME_DIR" /srv/capture "$DATA" "$DATA/feeds" "$DATA/feeds/tranco"
 
 # Playwright's bundled Node needs libatomic, which the minimal Ubuntu image lacks.
 dpkg -s libatomic1 >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y -q libatomic1
@@ -61,6 +71,9 @@ if [ -f "$CODE/deploy/tranco-GQ9JK.csv" ] && [ ! -f "$DATA/feeds/tranco/GQ9JK.cs
 fi
 rm -f "$CODE/deploy/tranco-GQ9JK.csv"
 
+# The unit reads the target's data folder and run arguments from run.env, and ctl.sh writes secrets.env.
+install -d -m 700 /etc/livecapture
+install -m 644 "$CODE/deploy/$TARGET.env" /etc/livecapture/run.env
 install -m 644 "$CODE/deploy/livecapture.service" /etc/systemd/system/livecapture.service
 systemctl daemon-reload
 systemctl enable livecapture.service

@@ -1,0 +1,162 @@
+"""capture/deploy: each target file, and ctl.sh run in a copy of the deploy folder with shims for ssh, rsync, and the
+clock. No host is contacted."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from livecapture import __main__ as cli
+
+DEPLOY = Path(__file__).parent.parent / "capture" / "deploy"
+U4 = "root@u4.invalid"
+PILOT = "root@c5.invalid"
+PY = (
+    "cd /opt/anti-phish/capture && runuser -u capture -- env PLAYWRIGHT_BROWSERS_PATH=/opt/anti-phish/ms-playwright"
+    " /opt/anti-phish/venv/bin/python -m livecapture"
+)
+KEY = "fake-key-0123"
+# Logs its name, argv, stdin, and environment as one JSON line, and succeeds.
+SHIM = """#!{python}
+import json, os, sys
+with open(os.environ["SHIM_LOG"], "a") as f:
+    f.write(json.dumps({{"cmd": {name!r}, "argv": sys.argv[1:], "stdin": sys.stdin.read(), "env": dict(os.environ)}}) + "\\n")
+"""
+# The real date, at SHIM_NOW unless it is asked to read a date.
+DATE = """#!{python}
+import os, sys
+args = sys.argv[1:]
+if not any(a == "-d" or a.startswith("--date") for a in args):
+    args = ["-d", "@" + os.environ["SHIM_NOW"], *args]
+os.execv({real!r}, ["date", *args])
+"""
+
+
+def pull_commands(host: str, data: str, dest: Path) -> list[tuple[str, list[str]]]:
+    """What ctl.sh pull issued for U4 before targets existed, at 74902d8, with U4's host and data folder."""
+    backup = f"sqlite3.connect(\"file:{data}/state/tasks.sqlite?mode=ro\", uri=True).backup(sqlite3.connect(\"/root/tasks-pull.sqlite\"))"
+    return [
+        ("ssh", [host, f"python3 -c 'import sqlite3; {backup}'"]),
+        ("rsync", ["-a", "--exclude", ".*", "--exclude", "*.tmp", f"{host}:{data}/captures", f"{host}:{data}/feeds", f"{dest}/"]),
+        ("rsync", ["-a", f"{host}:/root/tasks-pull.sqlite", f"{dest}/tasks.sqlite"]),
+    ]
+
+
+@pytest.fixture
+def ctl(tmp_path):
+    repo = tmp_path / "repo"
+    deploy = repo / "capture" / "deploy"
+    deploy.mkdir(parents=True)
+    for path in [DEPLOY / "ctl.sh", *DEPLOY.glob("*.env")]:
+        shutil.copy(path, deploy)
+    git = ["git", "-C", str(repo), "-c", "user.name=test", "-c", "user.email=test@example.com"]
+    for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "targets"]):
+        subprocess.run(git + args, check=True, capture_output=True)
+    root = Path(subprocess.check_output(["git", "-C", str(repo), "rev-parse", "--show-toplevel"], text=True).strip())
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    shims = {name: SHIM.format(python=sys.executable, name=name) for name in ("ssh", "rsync")}
+    shims["date"] = DATE.format(python=sys.executable, real=shutil.which("date"))
+    for name, text in shims.items():
+        (bin_dir / name).write_text(text)
+        (bin_dir / name).chmod(0o755)
+    log = tmp_path / "calls.jsonl"
+
+    def run(*args, now="2026-11-29T00:00:00Z"):
+        # A home without ssh keys and no agent, in case a real ssh ever runs.
+        env = {k: v for k, v in os.environ.items() if k not in ("CHAIN_PATROL_API", "SSH_AUTH_SOCK")} | {
+            "PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(tmp_path), "SHIM_LOG": str(log),
+            "SHIM_NOW": str(int(datetime.fromisoformat(now).timestamp())),
+        }
+        out = subprocess.run(
+            ["bash", str(deploy / "ctl.sh"), *args], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            timeout=60,
+        )
+        calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        log.unlink(missing_ok=True)
+        return out, calls
+
+    return SimpleNamespace(root=root, run=run, version=root / "capture" / "VERSION")
+
+
+def test_every_target_names_a_data_folder_the_unit_can_write_and_arguments_run_accepts():
+    targets = sorted(DEPLOY.glob("*.env"))
+    assert {t.stem for t in targets} >= {"u4", "c5-pilot"}
+    for target in targets:
+        show = 'set -eu; source "$1"; printf "%s\\n" "$CTL_HOST" "$CTL_PULL" "$LIVECAPTURE_DATA" "$LIVECAPTURE_ARGS"'
+        out = subprocess.run(["bash", "-c", show, "_", str(target)], capture_output=True, text=True, check=True).stdout
+        host, pull, data, args = out.splitlines()
+        assert host.startswith("root@") and pull.startswith("data/captures") and data.split("/")[:3] == ["", "srv", "capture"]
+        # systemd splits an unbraced $LIVECAPTURE_ARGS at whitespace.
+        run = cli.parser().parse_args(["run", "--data", "/x", *args.split()])
+        assert run.command == "run", target.name
+
+
+def test_u4_deploy_refuses_before_its_time_and_runs_after_it(ctl):
+    out, calls = ctl.run("u4", "deploy", now="2026-12-05T08:41:28Z")
+    assert out.returncode == 1 and "2026-12-05T08:41:29Z" in out.stderr
+    assert calls == [] and not ctl.version.exists()
+
+    out, calls = ctl.run("u4", "deploy", now="2026-12-05T08:41:29Z")
+    assert out.returncode == 0, out.stderr
+    assert ctl.version.exists()
+    ssh = [c["argv"] for c in calls if c["cmd"] == "ssh"]
+    assert ssh[-1] == [U4, "bash", "/opt/anti-phish/capture/deploy/setup.sh", "u4"]
+    assert [U4, "test", "-f", "/srv/capture/feeds/tranco/GQ9JK.csv"] in ssh
+    assert not any("secrets" in " ".join(argv) for argv in ssh)
+
+
+@pytest.mark.parametrize("args", [["u5", "pull"], ["pull"], [], ["../deploy/u4", "pull"], ["u4", "restart"]])
+def test_an_unknown_target_or_command_prints_the_usage(ctl, args):
+    out, calls = ctl.run(*args)
+    assert out.returncode == 2 and "ctl.sh <target> pull" in out.stdout and calls == []
+
+
+def test_u4_pull_and_status_issue_the_commands_they_issued_before_targets(ctl):
+    out, calls = ctl.run("u4", "pull")
+    dest = ctl.root / "data" / "captures"
+    assert out.returncode == 0, out.stderr
+    assert [(c["cmd"], c["argv"]) for c in calls] == pull_commands(U4, "/srv/capture", dest) and dest.is_dir()
+    out, calls = ctl.run("u4", "status")
+    assert [(c["cmd"], c["argv"]) for c in calls] == [("ssh", [U4, f"{PY} status --data /srv/capture"])]
+
+
+def test_the_pilot_pulls_from_its_host_into_its_own_folder(ctl):
+    out, calls = ctl.run("c5-pilot", "pull")
+    dest = ctl.root / "data" / "captures-c5" / "pilot"
+    assert out.returncode == 0, out.stderr
+    assert [(c["cmd"], c["argv"]) for c in calls] == pull_commands(PILOT, "/srv/capture/pilot", dest)
+    assert dest.is_dir() and not (ctl.root / "data" / "captures").exists()
+    out, calls = ctl.run("c5-pilot", "status")
+    assert [(c["cmd"], c["argv"]) for c in calls] == [("ssh", [PILOT, f"{PY} status --data /srv/capture/pilot"])]
+
+
+def test_the_pilot_deploy_sends_the_key_on_stdin_only(ctl):
+    (ctl.root / ".env").write_text(f'OTHER=1\nCHAIN_PATROL_API="{KEY}"\n')
+    out, calls = ctl.run("c5-pilot", "deploy")
+    assert out.returncode == 0, out.stderr
+    secret = [i for i, c in enumerate(calls) if KEY in c["stdin"]]
+    assert len(secret) == 1
+    call = calls[secret[0]]
+    assert (call["cmd"], call["argv"][0], call["stdin"]) == ("ssh", PILOT, f"CHAIN_PATROL_API={KEY}\n")
+    assert "/etc/livecapture/secrets.env" in call["argv"][-1]
+    assert not any(KEY in json.dumps([c["argv"], c["env"]]) for c in calls) and KEY not in out.stdout + out.stderr
+    ssh = [c["argv"] for c in calls if c["cmd"] == "ssh"]
+    assert ssh[-1] == [PILOT, "bash", "/opt/anti-phish/capture/deploy/setup.sh", "c5-pilot"] and secret[0] < len(calls) - 1
+    assert [PILOT, "test", "-f", "/srv/capture/pilot/feeds/tranco/GQ9JK.csv"] in ssh
+    assert [c["argv"][-1] for c in calls if c["cmd"] == "rsync"] == [f"{PILOT}:/opt/anti-phish/capture/"]
+
+
+@pytest.mark.parametrize("env_file", [None, "OTHER=1\n", "CHAIN_PATROL_API=\n"])
+def test_a_pilot_deploy_without_the_key_copies_nothing(ctl, env_file):
+    if env_file is not None:
+        (ctl.root / ".env").write_text(env_file)
+    out, calls = ctl.run("c5-pilot", "deploy")
+    assert out.returncode == 1 and "CHAIN_PATROL_API" in out.stderr
+    assert calls == [] and not ctl.version.exists()

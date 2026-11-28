@@ -16,3 +16,4 @@ runs/*/*
 !runs/*/labels-*.tsv
 prototypes/
 capture/VERSION
+.env

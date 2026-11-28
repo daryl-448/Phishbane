@@ -1,5 +1,5 @@
 [Unit]
-Description=anti-phish live capture crawler (U4)
+Description=anti-phish live capture crawler
 After=network-online.target
 Wants=network-online.target
 
@@ -8,7 +8,11 @@ User=capture
 Group=capture
 WorkingDirectory=/opt/anti-phish/capture
 Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/anti-phish/ms-playwright
-ExecStart=/opt/anti-phish/venv/bin/python -m livecapture run --data /srv/capture
+# The deploy target (setup.sh), and the ChainPatrol key when the target runs that feed (ctl.sh deploy).
+EnvironmentFile=/etc/livecapture/run.env
+EnvironmentFile=-/etc/livecapture/secrets.env
+# The unbraced $LIVECAPTURE_ARGS splits at whitespace into separate arguments.
+ExecStart=/opt/anti-phish/venv/bin/python -m livecapture run --data ${LIVECAPTURE_DATA} $LIVECAPTURE_ARGS
 Restart=always
 RestartSec=30
 TimeoutStopSec=120
