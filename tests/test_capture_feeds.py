@@ -38,10 +38,12 @@ def test_snapshot_written_only_when_content_changes(tmp_path):
 def test_tranco_sample_is_seeded_and_capped():
     sites = parse_tranco("".join(f"{r},site{r}.test\n" for r in range(1, 100_011)))
     assert len(sites) == 100_000 and sites[-1] == Home("https://site100000.test/", 100_000)
-    order = home_order(sites, "tranco")
-    assert order == home_order(list(reversed(sites)), "tranco")
-    assert sorted(order) == sorted(sites) and order[:3] != sites[:3]
+    order = home_order(sites, "GQ9JK")
+    assert order == home_order(list(reversed(sites)), "GQ9JK")
+    assert sorted(order, key=lambda h: h.rank) == sites and order[:3] != sites[:3]
     assert home_order(sites, "defillama") != order
+    # U4's walk of ranks 1 to 100, from the protocol version 1 code at 6b7feb2. A C5 run continues it.
+    assert [h.rank for h in home_order(sites[:100], "GQ9JK")[:5]] == [48, 10, 84, 89, 41]
 
 
 HOME = """<html><head><base href="/en/"></head><body>

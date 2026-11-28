@@ -91,7 +91,7 @@ class _Walk:
     def __init__(self, name: str, blist: feeds.BenignList, homes: list[feeds.Home]):
         self.name, self.blist = name, blist
         self.sites = {feeds.site(h.url) for h in homes}
-        self.order = feeds.home_order(homes, seed=name)
+        self.order = feeds.home_order(homes, seed=blist.seed or name)
         self.next = 0
 
     def take(self, db: TaskDB, now: float) -> Task | None:
@@ -121,7 +121,7 @@ class Benign:
             if name not in self.walks and not (blist.crypto and waiting):
                 try:
                     homes = feeds.load_homes(folder / name, blist)
-                    self.walks[name] = _Walk(name, blist, feeds.by_site(homes, held if blist.crypto else set()))
+                    self.walks[name] = _Walk(name, blist, feeds.by_site(homes, held) if blist.crypto else homes)
                 except Exception as e:
                     log.warning("benign list %s unavailable: %s", name, e)
             if blist.crypto:

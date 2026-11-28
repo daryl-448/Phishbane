@@ -171,7 +171,7 @@ def atomic_write(path: Path, data: bytes) -> None:
     os.replace(tmp, path)
 
 
-@dataclass(frozen=True, order=True)
+@dataclass(frozen=True)
 class Home:
     """A homepage on a benign list. `rank` is its Tranco rank, None on the other lists."""
 
@@ -229,11 +229,14 @@ class BenignList:
     tranco_list: str | None = None
     # The crypto lists are one population: a site that an earlier crypto list holds drops from the later ones.
     crypto: bool = True
+    # The walk's shuffle seed; None means the list's name.
+    seed: str | None = None
 
 
 BENIGN_LISTS = {
     "tranco": BenignList(
-        f"{TRANCO_LIST}.csv", lambda get: get(TRANCO_URL, timeout=120), parse_tranco, tranco_list=TRANCO_LIST, crypto=False
+        f"{TRANCO_LIST}.csv", lambda get: get(TRANCO_URL, timeout=120), parse_tranco, tranco_list=TRANCO_LIST,
+        crypto=False, seed=TRANCO_LIST,
     ),
     "defillama": BenignList("protocols.json", lambda get: get(DEFILLAMA_URL, timeout=120), parse_defillama),
     "coingecko": BenignList("exchanges.json", download_coingecko, parse_coingecko),
@@ -261,8 +264,9 @@ def by_site(homes: list[Home], held: set[str]) -> list[Home]:
 
 
 def home_order(homes: list[Home], seed: str) -> list[Home]:
-    """A seeded shuffle, so walking it samples homepages uniformly without replacement."""
-    order = sorted(homes)
+    """A seeded shuffle of the homepages sorted by rank, then URL, so walking it samples them uniformly without
+    replacement. For Tranco this is U4's order."""
+    order = sorted(homes, key=lambda h: (h.rank or 0, h.url))
     random.Random(seed).shuffle(order)
     return order
 

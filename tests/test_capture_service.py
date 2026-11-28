@@ -157,9 +157,11 @@ def test_homepages_come_from_the_enabled_lists_in_turn(tmp_path):
     assert {(t.label, t.kind, t.rank, t.tranco_list) for t in crypto} == {("benign", "home", None, None)}
     assert {(t.label, t.kind, t.tranco_list) for t in claimed if t.source == "tranco"} == {("benign", "home", "GQ9JK")}
     assert all(t.url == f"https://site{t.rank}.test/" for t in claimed if t.source == "tranco")
-    # Each list is walked in a shuffle seeded by its name.
+    # A crypto list is walked in a shuffle seeded by its name, and Tranco in U4's order.
     dapps = feeds.home_order([feeds.Home(f"https://dapp{i}.test/") for i in range(3)], "defillama")
     assert [t.url for t in crypto] == [h.url for h in dapps]
+    sites = feeds.home_order([feeds.Home(f"https://site{r}.test/", r) for r in range(1, 6)], "GQ9JK")
+    assert [t.url for t in claimed if t.source == "tranco"] == [h.url for h in sites[:4]]
 
     # After a restart the lists are walked in the same order, past the homepages that already have a task.
     again = service.Benign(lists)
