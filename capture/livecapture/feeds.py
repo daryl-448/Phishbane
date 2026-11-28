@@ -1,12 +1,18 @@
-"""Task sources. Phish come from three public feeds; benign tasks start from a pinned Tranco list."""
+"""Task sources. Phish come from public feeds. Benign tasks start from homepage lists: a pinned Tranco list and lists
+of legitimate crypto services."""
 
 from __future__ import annotations
 
+import csv
 import gzip
+import io
+import itertools
+import json
 import os
 import random
 import re
 import string
+import time
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -23,6 +29,10 @@ TRANCO_URL = f"https://tranco-list.eu/download/{TRANCO_LIST}/1000000"
 TRANCO_TOP = 100_000
 USER_AGENT = "livecapture/0.1"
 MAX_URL = 2048
+ESMA = "https://www.esma.europa.eu/sites/default/files/2024-12"
+DEFILLAMA_URL = "https://api.llama.fi/protocols"
+COINGECKO_URL = "https://api.coingecko.com/api/v3/exchanges?per_page=250&page={}"
+COINGECKO_WAIT_S = 5
 
 # Bundled suffix snapshot, no network, private suffixes included (as in antiphish/views.py).
 _extract = tldextract.TLDExtract(suffix_list_urls=(), cache_dir=None, include_psl_private_domains=True)
@@ -31,6 +41,7 @@ _DOWNLOADS = frozenset(
     " jpg jpeg png gif webp svg ico mp3 mp4 m4a avi mov wav webm".split()
 )
 _LOGIN = re.compile(r"\b(sign ?in|signon|log ?in|logon|accounts?|my ?account)\b")
+_BANK = re.compile(r"bank|sparkasse|volksbank|raiffeisen", re.IGNORECASE)
 
 
 def fetch(url: str, timeout: float = 30, limit: int = 64 << 20) -> bytes:
@@ -59,7 +70,46 @@ def parse_feed(text: str) -> list[str]:
 
 def parse_domains(text: str) -> list[str]:
     """One domain per line, as the https URL of its root, kept as parse_feed keeps lines."""
-    return parse_feed("\n".join(f"https://{line.strip()}/" for line in text.splitlines() if line.strip()))
+    return _roots(text.splitlines())
+
+
+def _roots(domains: list[str]) -> list[str]:
+    return parse_feed("\n".join(f"https://{d.strip()}/" for d in domains if d.strip()))
+
+
+def site_url(value: str) -> str | None:
+    """A website as a register writes it, such as `sample-44.test`, as an http(s) URL: https when it has no scheme,
+    and path `/` when it has none."""
+    value = value.strip()
+    url = web_url(value if "://" in value else f"https://{value}") if value else None
+    if url is None:
+        return None
+    parts = urlsplit(url)
+    return urlunsplit(parts._replace(path=parts.path or "/"))
+
+
+def _sites(cells: list[str]) -> list[str]:
+    """Every website in the cells, which may hold several joined by `|`, `;`, or `,`, once each."""
+    return list(dict.fromkeys(u for cell in cells for value in re.split(r"[|;,]", cell) if (u := site_url(value))))
+
+
+def _csv_rows(text: str) -> list[dict[str, str]]:
+    return list(csv.DictReader(io.StringIO(text.removeprefix("﻿"))))
+
+
+def parse_metamask(text: str) -> list[str]:
+    """MetaMask's eth-phishing-detect `config.json`: the root of each `blacklist` domain."""
+    return _roots(json.loads(text)["blacklist"])
+
+
+def parse_phishdestroy(text: str) -> list[str]:
+    """PhishDestroy's `hotlist.json`: the root of each domain its primary list added in the window."""
+    return _roots(json.loads(text)["primary"]["added"])
+
+
+def parse_ncasp(text: str) -> list[str]:
+    """ESMA's register of non-compliant crypto-asset service providers: every site in `ae_website`."""
+    return _sites([row["ae_website"] for row in _csv_rows(text)])
 
 
 @dataclass(frozen=True)
@@ -77,6 +127,22 @@ PHISH_FEEDS = {
     "phishunt": Feed("https://phishunt.io/feed.txt"),
     # Domains that CERT Polska's analysts added to its warning list. The crawler loads each domain's root.
     "certpl": Feed("https://hole.cert.pl/domains/v2/domains.txt", parse=parse_domains, poll_s=1800, new_only=True),
+    # The crypto lists drop about as many entries as they add. The task table ignores a URL it has seen, so a
+    # re-added entry is not captured twice. Each changed snapshot of the two large lists is about 1 MB: poll hourly.
+    "metamask": Feed(
+        "https://raw.githubusercontent.com/MetaMask/eth-phishing-detect/main/src/config.json",
+        parse=parse_metamask, poll_s=3600, new_only=True,
+    ),
+    "seal_domain": Feed(
+        "https://raw.githubusercontent.com/security-alliance/blocklists/main/domain.txt",
+        parse=parse_domains, poll_s=3600, new_only=True,
+    ),
+    "seal_url": Feed("https://raw.githubusercontent.com/security-alliance/blocklists/main/url.txt", poll_s=1800, new_only=True),
+    "phishdestroy": Feed(
+        "https://raw.githubusercontent.com/phishdestroy/destroylist/dist/hotlist.json",
+        parse=parse_phishdestroy, poll_s=1800, new_only=True,
+    ),
+    "esma_ncasp": Feed(f"{ESMA}/NCASP.csv", parse=parse_ncasp, poll_s=7 * 86400),
 }
 
 
@@ -105,23 +171,98 @@ def atomic_write(path: Path, data: bytes) -> None:
     os.replace(tmp, path)
 
 
-def tranco_sites(path: Path) -> list[tuple[int, str]]:
-    """(rank, domain) for ranks 1 to 100,000 of the pinned list, downloading it once if the file is missing."""
+@dataclass(frozen=True, order=True)
+class Home:
+    """A homepage on a benign list. `rank` is its Tranco rank, None on the other lists."""
+
+    url: str
+    rank: int | None = None
+
+
+def parse_tranco(text: str) -> list[Home]:
+    """Ranks 1 to 100,000 of the pinned list."""
+    homes = []
+    for line in text.splitlines():
+        rank, _, domain = line.strip().partition(",")
+        if rank.isdigit() and domain and int(rank) <= TRANCO_TOP:
+            homes.append(Home(f"https://{domain}/", int(rank)))
+    return homes
+
+
+def parse_defillama(text: str) -> list[Home]:
+    """DefiLlama's `/protocols`: each protocol's `url`, which may be blank."""
+    return [Home(u) for u in _sites([p.get("url") or "" for p in json.loads(text)])]
+
+
+def parse_coingecko(text: str) -> list[Home]:
+    """A JSON list of CoinGecko exchanges: each one's `url`."""
+    return [Home(u) for u in _sites([e.get("url") or "" for e in json.loads(text)])]
+
+
+def parse_casps(text: str) -> list[Home]:
+    """ESMA's register of authorised crypto-asset service providers: `ae_website` and `ae_website_platform`, leaving
+    out the banks by legal or commercial name."""
+    rows = [r for r in _csv_rows(text) if not _BANK.search(f"{r['ae_lei_name']} {r['ae_commercial_name']}")]
+    return [Home(u) for u in _sites([cell for r in rows for cell in (r["ae_website"], r["ae_website_platform"])])]
+
+
+def download_coingecko(get: Callable[..., bytes], wait: Callable[[float], None] = time.sleep) -> bytes:
+    """Every page of CoinGecko's `/exchanges`, up to the first empty one, as one JSON list that keeps only `url`. The
+    free API is rate limited, so it waits between pages."""
+    exchanges: list[dict] = []
+    for page in itertools.count(1):
+        if page > 1:
+            wait(COINGECKO_WAIT_S)
+        batch = json.loads(get(COINGECKO_URL.format(page)))
+        if not batch:
+            return json.dumps(exchanges).encode()
+        exchanges.extend({"url": e.get("url")} for e in batch)
+
+
+@dataclass(frozen=True)
+class BenignList:
+    """A list of homepages. `download` fetches it once into `feeds/<name>/<file>`, and `parse` reads that file."""
+
+    file: str
+    download: Callable[[Callable[..., bytes]], bytes]
+    parse: Callable[[str], list[Home]]
+    tranco_list: str | None = None
+    # The crypto lists are one population: a site that an earlier crypto list holds drops from the later ones.
+    crypto: bool = True
+
+
+BENIGN_LISTS = {
+    "tranco": BenignList(
+        f"{TRANCO_LIST}.csv", lambda get: get(TRANCO_URL, timeout=120), parse_tranco, tranco_list=TRANCO_LIST, crypto=False
+    ),
+    "defillama": BenignList("protocols.json", lambda get: get(DEFILLAMA_URL, timeout=120), parse_defillama),
+    "coingecko": BenignList("exchanges.json", download_coingecko, parse_coingecko),
+    "esma_casps": BenignList("CASPS.csv", lambda get: get(f"{ESMA}/CASPS.csv"), parse_casps),
+}
+
+
+def load_homes(folder: Path, blist: BenignList, get: Callable[..., bytes] = fetch) -> list[Home]:
+    """The list's homepages, downloading the list into the folder once when its file is missing."""
+    path = folder / blist.file
     if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write(path, fetch(TRANCO_URL, timeout=120))
-    sites = []
-    with open(path) as f:
-        for line in f:
-            rank, _, domain = line.strip().partition(",")
-            if rank.isdigit() and domain and int(rank) <= TRANCO_TOP:
-                sites.append((int(rank), domain))
-    return sites
+        folder.mkdir(parents=True, exist_ok=True)
+        atomic_write(path, blist.download(get))
+    return blist.parse(path.read_text(encoding="utf-8"))
 
 
-def home_order(sites: list[tuple[int, str]], seed: str = TRANCO_LIST) -> list[tuple[int, str]]:
+def by_site(homes: list[Home], held: set[str]) -> list[Home]:
+    """The first homepage of each registered domain, leaving out the domains in `held`."""
+    out, seen = [], set(held)
+    for home in homes:
+        if (domain := site(home.url)) not in seen:
+            seen.add(domain)
+            out.append(home)
+    return out
+
+
+def home_order(homes: list[Home], seed: str) -> list[Home]:
     """A seeded shuffle, so walking it samples homepages uniformly without replacement."""
-    order = sorted(sites)
+    order = sorted(homes)
     random.Random(seed).shuffle(order)
     return order
 

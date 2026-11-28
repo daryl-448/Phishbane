@@ -9,7 +9,9 @@ import sys
 import time
 from pathlib import Path
 
-from livecapture import service
+import pytest
+
+from livecapture import feeds, service
 from livecapture.taskdb import TaskDB, new_task
 
 CAPTURE = Path(__file__).parent.parent / "capture"
@@ -51,10 +53,11 @@ def test_serve_captures_feed_tasks_and_exits_zero_on_sigterm(capture_server, tmp
     assert db.summary()["feeds"]["fixture"]["urls"] == 2
 
 
-def test_loaded_home_queues_same_site_benign_tasks(browser, capture_server, tmp_path):
+@pytest.mark.parametrize("source, rank, tranco_list", [("tranco", 42, "GQ9JK"), ("defillama", None, None)])
+def test_loaded_home_queues_same_site_benign_tasks(browser, capture_server, tmp_path, source, rank, tranco_list):
     paths = service.Paths(tmp_path)
     db = TaskDB(paths.db)
-    home = new_task(f"{capture_server.url}/home.html", "benign", "tranco", "home", 1.0, rank=42, tranco_list="GQ9JK")
+    home = new_task(f"{capture_server.url}/home.html", "benign", source, "home", 1.0, rank=rank, tranco_list=tranco_list)
     db.enqueue([home], seen_at=1.0)
     cap, record = service.process(db, browser, db.claim(), paths, "test")
     derived = {t.kind: t for t in service.derived_tasks(home, cap, 2.0)}
@@ -62,7 +65,9 @@ def test_loaded_home_queues_same_site_benign_tasks(browser, capture_server, tmp_
     assert derived["login"].url == f"{capture_server.url}/login.html"
     assert derived["deep"].url == f"{capture_server.url}/apis.html"
     assert derived["notfound"].url.startswith(capture_server.url + "/") and len(derived["notfound"].url.rsplit("/", 1)[1]) == 16
-    assert {(t.parent, t.rank, t.tranco_list, t.label) for t in derived.values()} == {(home.task_id, 42, "GQ9JK", "benign")}
+    assert {(t.parent, t.source, t.rank, t.tranco_list, t.label) for t in derived.values()} == {
+        (home.task_id, source, rank, tranco_list, "benign")
+    }
     assert record.exists() and db.state(home.task_id)["state"] == "done"
 
 
@@ -110,3 +115,103 @@ def test_a_growing_list_queues_only_its_new_entries(tmp_path):
     service.poll(db, paths, "certpl", feed)
     task = db.claim()
     assert (task.url, task.source, task.label) == ("https://new.test/", "certpl", "phish") and db.claim() is None
+
+
+def test_an_entry_a_list_drops_and_re_adds_is_queued_once(tmp_path):
+    body = tmp_path / "config.json"
+    paths = service.Paths(tmp_path / "data")
+    db = TaskDB(paths.db)
+    feed = service.feeds.Feed(body.as_uri(), parse=feeds.PHISH_FEEDS["metamask"].parse, new_only=True)
+    config = lambda *domains: json.dumps({"version": 2, "tolerance": 1, "fuzzylist": [], "whitelist": [], "blacklist": domains})
+    for domains in (["old.test"], ["old.test", "drainer.test"]):
+        body.write_text(config(*domains))
+        service.poll(db, paths, "metamask", feed)
+    task = db.claim()
+    assert (task.url, task.source) == ("https://drainer.test/", "metamask")
+    db.finish(task, "done", "loaded", 3.0, 4.0, None)
+    for domains in (["old.test"], ["old.test", "drainer.test"]):
+        body.write_text(config(*domains))
+        service.poll(db, paths, "metamask", feed)
+    assert db.claim() is None and db.summary()["by_state"] == {"done": 1}
+
+
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def test_homepages_come_from_the_enabled_lists_in_turn(tmp_path):
+    paths = service.Paths(tmp_path)
+    _write(paths.feeds / "tranco" / "GQ9JK.csv", "".join(f"{r},site{r}.test\n" for r in range(1, 6)))
+    _write(paths.feeds / "defillama" / "protocols.json", json.dumps([{"url": f"https://dapp{i}.test"} for i in range(3)]))
+    lists = {name: feeds.BENIGN_LISTS[name] for name in ("tranco", "defillama")}
+    db = TaskDB(paths.db)
+    benign = service.Benign(lists)
+    benign.load(paths.feeds)
+    db.enqueue(benign.take(db, 7), seen_at=1.0)
+    claimed = [db.claim() for _ in range(7)]
+    assert [t.source for t in claimed] == ["tranco", "defillama"] * 3 + ["tranco"]
+    crypto = [t for t in claimed if t.source == "defillama"]
+    assert sorted(t.url for t in crypto) == [f"https://dapp{i}.test/" for i in range(3)]
+    assert {(t.label, t.kind, t.rank, t.tranco_list) for t in crypto} == {("benign", "home", None, None)}
+    assert {(t.label, t.kind, t.tranco_list) for t in claimed if t.source == "tranco"} == {("benign", "home", "GQ9JK")}
+    assert all(t.url == f"https://site{t.rank}.test/" for t in claimed if t.source == "tranco")
+
+    # After a restart the lists are walked in the same order, past the homepages that already have a task.
+    again = service.Benign(lists)
+    again.load(paths.feeds)
+    assert [t.source for t in again.take(db, 5)] == ["tranco"]
+    fresh = TaskDB(tmp_path / "fresh.sqlite")
+    replay = service.Benign(lists)
+    replay.load(paths.feeds)
+    assert [t.url for t in replay.take(fresh, 7)] == [t.url for t in claimed]
+
+
+def test_a_site_an_earlier_crypto_list_holds_drops_from_the_later_ones(tmp_path):
+    paths = service.Paths(tmp_path)
+    _write(paths.feeds / "tranco" / "GQ9JK.csv", "1,uniswap.org\n")
+    _write(paths.feeds / "defillama" / "protocols.json", json.dumps([
+        {"url": "https://app.uniswap.org/"}, {"url": "https://lido.fi"}, {"url": "https://stake.lido.fi/"},
+    ]))
+    _write(paths.feeds / "coingecko" / "exchanges.json", json.dumps([{"url": "https://www.uniswap.org"}, {"url": "https://www.kraken.com/"}]))
+    _write(paths.feeds / "esma_casps" / "CASPS.csv", "\n".join([
+        "ae_lei_name,ae_commercial_name,ae_website,ae_website_platform",
+        "Payward Europe,Kraken,https://kraken.com/eu,",
+        "Bitpanda GmbH,Bitpanda,https://www.bitpanda.com,https://web.lido.fi/",
+    ]))
+    db = TaskDB(paths.db)
+    benign = service.Benign(feeds.BENIGN_LISTS)
+    benign.load(paths.feeds)
+    by_source: dict[str, list[str]] = {}
+    for t in benign.take(db, 20):
+        by_source.setdefault(t.source, []).append(t.url)
+    assert {s: sorted(urls) for s, urls in by_source.items()} == {
+        "tranco": ["https://uniswap.org/"],
+        "defillama": ["https://app.uniswap.org/", "https://lido.fi/"],
+        "coingecko": ["https://www.kraken.com/"],
+        "esma_casps": ["https://www.bitpanda.com/"],
+    }
+
+
+def test_a_list_that_fails_to_load_is_tried_again_and_later_crypto_lists_wait_for_it(tmp_path, caplog):
+    paths = service.Paths(tmp_path)
+    attempts = []
+
+    def flaky(get):
+        attempts.append(get)
+        if len(attempts) == 1:
+            raise OSError("rate limited")
+        return json.dumps([{"url": "https://dapp.io/"}]).encode()
+
+    _write(paths.feeds / "second" / "second.json", json.dumps([{"url": "https://www.dapp.io/"}, {"url": "https://swap.xyz/"}]))
+    lists = {
+        "first": feeds.BenignList("first.json", flaky, feeds.parse_coingecko),
+        "second": feeds.BenignList("second.json", flaky, feeds.parse_coingecko),
+    }
+    db = TaskDB(paths.db)
+    benign = service.Benign(lists)
+    benign.load(paths.feeds)
+    assert benign.take(db, 5) == [] and "benign list first unavailable: rate limited" in caplog.text
+    benign.load(paths.feeds)
+    assert [(t.source, t.url) for t in benign.take(db, 5)] == [("first", "https://dapp.io/"), ("second", "https://swap.xyz/")]
+    assert len(attempts) == 2

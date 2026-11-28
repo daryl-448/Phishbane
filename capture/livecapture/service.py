@@ -42,10 +42,6 @@ class Paths:
     def feeds(self) -> Path:
         return self.root / "feeds"
 
-    @property
-    def tranco(self) -> Path:
-        return self.feeds / "tranco" / f"{feeds.TRANCO_LIST}.csv"
-
 
 def code_version() -> str:
     version = crawl.ROOT / "VERSION"
@@ -62,10 +58,14 @@ def now_ms() -> float:
     return round(time.time() * 1000, 1)
 
 
-def process(db: TaskDB, browser: crawl.Browser, task: Task, paths: Paths, version: str, stop=lambda: False, final=False):
-    """Capture one claimed task and settle it. Returns (Capture, record path or None when the task is requeued)."""
+def process(
+    db: TaskDB, browser: crawl.Browser, task: Task, paths: Paths, version: str, stop=lambda: False, final=False,
+    capture_options: dict | None = None,
+):
+    """Capture one claimed task and settle it. Returns (Capture, record path or None when the task is requeued).
+    `capture_options` are keyword arguments for `crawl.capture`."""
     sources = db.sources(task.url, now_ms())
-    cap = crawl.capture(browser, task, sources=sources, code_version=version, stop=stop)
+    cap = crawl.capture(browser, task, sources=sources, code_version=version, stop=stop, **(capture_options or {}))
     state = next_state(MAX_ATTEMPTS if final else task.attempts, cap.outcome)
     record = crawl.write_capture(paths.captures, cap) if state != "queued" else None
     rel = str(record.relative_to(paths.captures)) if record else None
@@ -85,22 +85,63 @@ def derived_tasks(home: Task, cap: crawl.Capture, listed_at: float) -> list[Task
     ]
 
 
-class _Benign:
-    """Walks the seeded Tranco order, skipping homepages that already have a task."""
+class _Walk:
+    """One list's homepages in its seeded order, skipping homepages that already have a task."""
 
-    def __init__(self, sites: list[tuple[int, str]]):
-        self.order = feeds.home_order(sites)
+    def __init__(self, name: str, blist: feeds.BenignList, homes: list[feeds.Home]):
+        self.name, self.blist = name, blist
+        self.sites = {feeds.site(h.url) for h in homes}
+        self.order = feeds.home_order(homes, seed=name)
         self.next = 0
 
-    def take(self, db: TaskDB, n: int) -> list[Task]:
-        out = []
-        now = now_ms()
-        while len(out) < n and self.next < len(self.order):
-            rank, domain = self.order[self.next]
+    def take(self, db: TaskDB, now: float) -> Task | None:
+        while self.next < len(self.order):
+            home = self.order[self.next]
             self.next += 1
-            t = new_task(f"https://{domain}/", "benign", "tranco", "home", now, rank=rank, tranco_list=feeds.TRANCO_LIST)
+            t = new_task(home.url, "benign", self.name, "home", now, rank=home.rank, tranco_list=self.blist.tranco_list)
             if not db.exists(t.task_id):
-                out.append(t)
+                return t
+        return None
+
+
+class Benign:
+    """Homepage tasks from the enabled lists, one list after another in turn."""
+
+    def __init__(self, lists: dict[str, feeds.BenignList]):
+        self.lists = lists
+        self.walks: dict[str, _Walk] = {}
+        self.turn = 0
+
+    def load(self, folder: Path) -> None:
+        """Load each list not loaded yet, in registry order. A crypto list waits for the crypto lists before it,
+        because a site they hold drops from it."""
+        held: set[str] = set()
+        waiting = False
+        for name, blist in self.lists.items():
+            if name not in self.walks and not (blist.crypto and waiting):
+                try:
+                    homes = feeds.load_homes(folder / name, blist)
+                    self.walks[name] = _Walk(name, blist, feeds.by_site(homes, held if blist.crypto else set()))
+                except Exception as e:
+                    log.warning("benign list %s unavailable: %s", name, e)
+            if blist.crypto:
+                if name in self.walks:
+                    held |= self.walks[name].sites
+                else:
+                    waiting = True
+
+    def take(self, db: TaskDB, n: int) -> list[Task]:
+        out: list[Task] = []
+        now = now_ms()
+        walks = [self.walks[name] for name in self.lists if name in self.walks]
+        while len(out) < n and walks:
+            walk = walks[self.turn % len(walks)]
+            task = walk.take(db, now)
+            if task is None:
+                walks.remove(walk)
+                continue
+            out.append(task)
+            self.turn += 1
         return out
 
 
@@ -124,14 +165,17 @@ def poll(db: TaskDB, paths: Paths, source: str, feed: feeds.Feed) -> None:
     log.info("feed %s: %d urls, %d new", source, listed, added)
 
 
-def serve(data: Path, *, phish_feeds=feeds.PHISH_FEEDS, benign_queue=BENIGN_QUEUE) -> int:
+def serve(
+    data: Path, *, phish_feeds=feeds.PHISH_FEEDS, benign_lists=feeds.BENIGN_LISTS, benign_queue=BENIGN_QUEUE,
+    capture_options: dict | None = None,
+) -> int:
     paths = Paths(data)
     db = TaskDB(paths.db)
     db.reconcile(paths.captures)
     version = code_version()
     stop = threading.Event()
     previous = {sig: signal.signal(sig, lambda *_: stop.set()) for sig in (signal.SIGTERM, signal.SIGINT)}
-    benign: _Benign | None = None
+    benign = Benign(benign_lists)
     browser: crawl.Browser | None = None
     last_label = None
     log.info("serving %s at %s", data, version)
@@ -141,12 +185,8 @@ def serve(data: Path, *, phish_feeds=feeds.PHISH_FEEDS, benign_queue=BENIGN_QUEU
                 last = db.last_poll(source)
                 if last is None or now_ms() - last >= feed.poll_s * 1000:
                     poll(db, paths, source, feed)
-            if benign is None and benign_queue > 0:
-                try:
-                    benign = _Benign(feeds.tranco_sites(paths.tranco))
-                except Exception as e:
-                    log.warning("tranco list unavailable: %s", e)
-            if benign is not None and (need := benign_queue - db.queued("benign")) > 0:
+            if (need := benign_queue - db.queued("benign")) > 0:
+                benign.load(paths.feeds)
                 db.enqueue(benign.take(db, need), seen_at=now_ms())
             free = shutil.disk_usage(data).free
             if free < MIN_FREE_BYTES:
@@ -171,7 +211,9 @@ def serve(data: Path, *, phish_feeds=feeds.PHISH_FEEDS, benign_queue=BENIGN_QUEU
             last_label = task.label
             try:
                 started = time.monotonic()
-                cap, record = process(db, browser, task, paths, version, stop=stop.is_set)
+                cap, record = process(
+                    db, browser, task, paths, version, stop=stop.is_set, capture_options=capture_options
+                )
                 log.info(
                     "%s %s/%s %s %.1fs%s", task.task_id, task.label, task.kind, cap.outcome,
                     time.monotonic() - started, "" if record else " (requeued)",
@@ -193,7 +235,7 @@ def serve(data: Path, *, phish_feeds=feeds.PHISH_FEEDS, benign_queue=BENIGN_QUEU
     return 0
 
 
-def once(data: Path, url: str, label: str) -> Path | None:
+def once(data: Path, url: str, label: str, capture_options: dict | None = None) -> Path | None:
     paths = Paths(data)
     db = TaskDB(paths.db)
     at = now_ms()
@@ -201,7 +243,7 @@ def once(data: Path, url: str, label: str) -> Path | None:
     db.enqueue([task], seen_at=at)
     task = db.claim(task.task_id)
     with crawl.Browser() as browser:
-        _, record = process(db, browser, task, paths, code_version(), final=True)
+        _, record = process(db, browser, task, paths, code_version(), final=True, capture_options=capture_options)
     return record
 
 

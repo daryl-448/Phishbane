@@ -1,8 +1,12 @@
 import gzip
+import json
 import random
 from datetime import datetime, timedelta, timezone
 
-from livecapture.feeds import derive, home_order, links_of, parse_domains, parse_feed, save_snapshot, tranco_sites
+from livecapture.feeds import (
+    BENIGN_LISTS, PHISH_FEEDS, Home, by_site, derive, download_coingecko, home_order, links_of, load_homes,
+    parse_domains, parse_feed, parse_tranco, save_snapshot,
+)
 
 
 def test_parse_feed_keeps_web_urls_once():
@@ -31,14 +35,13 @@ def test_snapshot_written_only_when_content_changes(tmp_path):
     assert len(list(tmp_path.iterdir())) == 2
 
 
-def test_tranco_sample_is_seeded_and_capped(tmp_path):
-    path = tmp_path / "GQ9JK.csv"
-    path.write_text("".join(f"{r},site{r}.test\n" for r in range(1, 100_011)))
-    sites = tranco_sites(path)
-    assert len(sites) == 100_000 and sites[-1] == (100_000, "site100000.test")
-    order = home_order(sites)
-    assert order == home_order(list(reversed(sites)))
+def test_tranco_sample_is_seeded_and_capped():
+    sites = parse_tranco("".join(f"{r},site{r}.test\n" for r in range(1, 100_011)))
+    assert len(sites) == 100_000 and sites[-1] == Home("https://site100000.test/", 100_000)
+    order = home_order(sites, "tranco")
+    assert order == home_order(list(reversed(sites)), "tranco")
     assert sorted(order) == sorted(sites) and order[:3] != sites[:3]
+    assert home_order(sites, "defillama") != order
 
 
 HOME = """<html><head><base href="/en/"></head><body>
@@ -87,3 +90,116 @@ def test_derive_without_links_gives_only_notfound():
 def test_parse_domains_gives_each_root_once():
     text = "sample-38.test\n\n  sample-39.test \nbad domain\nsample-38.test\n"
     assert parse_domains(text) == ["https://sample-38.test/", "https://sample-39.test/"]
+
+
+def test_metamask_gives_the_root_of_each_blacklist_domain():
+    config = json.dumps({
+        "version": 2, "tolerance": 1, "fuzzylist": ["metamask.io"], "whitelist": ["metamask.com"],
+        "blacklist": ["sample-40.test", "sample-41.test", "sample-40.test"],
+    })
+    assert PHISH_FEEDS["metamask"].parse(config) == ["https://sample-40.test/", "https://sample-41.test/"]
+
+
+def test_seal_lists_give_domain_roots_and_full_urls():
+    assert PHISH_FEEDS["seal_domain"].parse("192.0.2.86\nphantom-wallet.test\n") == [
+        "https://192.0.2.86/", "https://phantom-wallet.test/",
+    ]
+    url = "https://hosted.example/sample/subpage/home"
+    assert PHISH_FEEDS["seal_url"].parse(f"{url}\n") == [url]
+
+
+def test_phishdestroy_takes_only_what_the_primary_list_added():
+    hotlist = json.dumps({
+        "generated_at": "2026-11-28T10:38:26+00:00", "window_start": "2026-11-27T00:00:00+00:00",
+        "journal_days": ["2026-11-27", "2026-11-28"],
+        "primary": {"added": ["sample-42.test", "sample-43.test"], "removed": ["gone.test"]},
+        "community": {"added": ["community.test"], "removed": []},
+    })
+    assert PHISH_FEEDS["phishdestroy"].parse(hotlist) == ["https://sample-42.test/", "https://sample-43.test/"]
+
+
+NCASP = "\n".join([
+    "﻿ae_competentAuthority,ae_homeMemberState,ae_lei_name,ae_lei,ae_lei_cou_code,ae_commercial_name,ae_website,ae_infrigment",
+    "FSMA,BE,Bank Bit,,BE,Bank Bit,sample-44.test,No",
+    "CONSOB,IT,Dobibo,,IT,Dobibo,https://sample-45.test|https://sample-46.test,No",
+    'CONSOB,IT,"Fameex, Ltd",,IT,Fameex,https://sample-47.test/app |https://sample-45.test,No',
+    "CONSOB,IT,Nameless,,IT,Nameless,,No",
+])
+
+
+def test_ncasp_gives_every_site_with_a_scheme():
+    assert PHISH_FEEDS["esma_ncasp"].parse(NCASP) == [
+        "https://sample-44.test/", "https://sample-45.test/", "https://sample-46.test/", "https://sample-47.test/app",
+    ]
+    assert not PHISH_FEEDS["esma_ncasp"].new_only
+
+
+CASPS = "\n".join([
+    "﻿ae_competentAuthority,ae_homeMemberState,ae_lei_name,ae_lei,ae_lei_cou_code,ae_commercial_name,ae_address,"
+    "ae_website,ae_website_platform",
+    'FMA,AT,Bitpanda GmbH,X,AT,Bitpanda,"Example Street 1, Vienna",https://www.bitpanda.com,',
+    "BaFin,DE,Commerzbank AG,X,DE,Commerzbank,,https://www.commerzbank.de,",
+    "BaFin,DE,Some AG,X,DE,Kreissparkasse Koeln,,https://www.ksk-koeln.de,",
+    "FMA,AT,RAIFFEISEN Landesbank,X,AT,RLB,,https://www.rlb.at,",
+    "BaFin,DE,Volksbank eG,X,DE,VB,,https://www.vb.de,",
+    "CySEC,CY,eToro (Europe) Ltd,X,CY,eToro,,www.etoro.com ,https://www.etoro.com/trading \xa0",
+    "AMF,FR,Coinhouse,X,FR,Coinhouse,,https://www.coinhouse.com/ | http://app.coinhouse.com/,",
+])
+
+
+def test_casps_drops_banks_and_trims_sites():
+    homes = BENIGN_LISTS["esma_casps"].parse(CASPS)
+    assert [h.url for h in homes] == [
+        "https://www.bitpanda.com/", "https://www.etoro.com/", "https://www.etoro.com/trading",
+        "https://www.coinhouse.com/", "http://app.coinhouse.com/",
+    ]
+    assert all(h.rank is None for h in homes)
+
+
+def test_defillama_skips_blank_urls():
+    protocols = json.dumps([
+        {"name": "Binance CEX", "url": "https://www.binance.com"},
+        {"name": "Lido", "url": "https://lido.fi/"},
+        {"name": "Blank", "url": " "},
+        {"name": "Empty", "url": ""},
+        {"name": "Missing"},
+        {"name": "Null", "url": None},
+    ])
+    assert BENIGN_LISTS["defillama"].parse(protocols) == [Home("https://www.binance.com/"), Home("https://lido.fi/")]
+
+
+def test_coingecko_reads_pages_until_an_empty_one():
+    pages = {
+        1: [{"id": "gdax", "name": "Coinbase", "url": "https://www.coinbase.com/", "trust_score": 10}],
+        2: [{"id": "okex", "url": "https://www.okx.com"}, {"id": "none", "url": ""}],
+        3: [],
+    }
+    asked, waits = [], []
+
+    def get(url, timeout=30):
+        asked.append(url)
+        return json.dumps(pages[int(url.rsplit("page=", 1)[1])]).encode()
+
+    saved = download_coingecko(get, wait=waits.append)
+    assert [u.rsplit("=", 1)[1] for u in asked] == ["1", "2", "3"] and len(waits) == 2 and all(w > 0 for w in waits)
+    assert "trust_score" not in saved.decode()
+    assert BENIGN_LISTS["coingecko"].parse(saved.decode()) == [Home("https://www.coinbase.com/"), Home("https://www.okx.com/")]
+
+
+def test_a_benign_list_downloads_once_and_is_reused(tmp_path):
+    calls = []
+
+    def get(url, timeout=30):
+        calls.append(url)
+        return json.dumps([{"url": "https://lido.fi/"}]).encode()
+
+    folder = tmp_path / "feeds" / "defillama"
+    assert load_homes(folder, BENIGN_LISTS["defillama"], get) == [Home("https://lido.fi/")]
+    assert load_homes(folder, BENIGN_LISTS["defillama"], get) == [Home("https://lido.fi/")]
+    assert calls == ["https://api.llama.fi/protocols"] and [p.name for p in folder.iterdir()] == ["protocols.json"]
+
+
+def test_by_site_keeps_one_home_per_registered_domain_not_yet_held():
+    homes = [Home("https://app.uniswap.org/"), Home("https://uniswap.org/"), Home("https://lido.fi/"), Home("https://aave.com/")]
+    assert by_site(homes, set()) == [Home("https://app.uniswap.org/"), Home("https://lido.fi/"), Home("https://aave.com/")]
+    assert by_site(homes, {"lido.fi"}) == [Home("https://app.uniswap.org/"), Home("https://aave.com/")]
