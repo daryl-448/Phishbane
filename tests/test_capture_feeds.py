@@ -128,6 +128,7 @@ NCASP = "\n".join([
     'CONSOB,IT,"Fameex, Ltd",,IT,Fameex,https://sample-47.test/app |https://sample-45.test,No',
     "CONSOB,IT,Nameless,,IT,Nameless,,No",
     "CONSOB,IT,Placeholder,,IT,Placeholder,N/A | - | None,No",
+    "CONSOB,IT,Mail,,IT,Mail,info@example.com | mailto:info@example.com,No",
     "CONSOB,IT,Short",
 ])
 

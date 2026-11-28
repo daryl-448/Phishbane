@@ -123,7 +123,8 @@ def test_a_download_that_lists_nothing_keeps_the_baseline(tmp_path):
     paths = service.Paths(tmp_path / "data")
     db = TaskDB(paths.db)
     feed = service.feeds.Feed(body.as_uri(), parse=service.feeds.parse_domains, new_only=True)
-    for text in ("old-1.test\nold-2.test\n", "<html>Down for maintenance</html>", "old-1.test\nold-2.test\nnew.test\n"):
+    error = "<html>\n<head><title>502 Bad Gateway</title></head>\n<body>\n<hr><center>nginx</center>\n</body>\n</html>\n"
+    for text in ("old-1.test\nold-2.test\n", error, "old-1.test\nold-2.test\nnew.test\n"):
         body.write_text(text)
         service.poll(db, paths, "seal_domain", feed)
     assert db.summary()["feeds"]["seal_domain"]["ok"] is True

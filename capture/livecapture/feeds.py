@@ -73,16 +73,25 @@ def parse_domains(text: str) -> list[str]:
     return _roots(text.splitlines())
 
 
+_HOST = re.compile(r"[\w-]+(?:\.[\w-]+)+")
+
+
 def _roots(domains: list[str]) -> list[str]:
-    return parse_feed("\n".join(f"https://{d.strip()}/" for d in domains if d.strip()))
+    """Each line shaped like a host name, so that the lines of an error page served with status 200 give none."""
+    hosts = (d.strip() for d in domains)
+    return parse_feed("\n".join(f"https://{h}/" for h in hosts if _HOST.fullmatch(h)))
 
 
 def site_url(value: str) -> str | None:
     """A website as a register or a list writes it, such as `sample-44.test`, as an http(s) URL: https when it has
-    no scheme, and path `/` when it has none. A host without a dot, such as a register's `N/A`, is no website."""
+    no scheme, and path `/` when it has none. A host without a dot, such as a register's `N/A`, and a URL with a user
+    name, such as an email address, are no website."""
     value = value.strip()
     url = web_url(value if "://" in value else f"https://{value}") if value else None
-    if url is None or "." not in (parts := urlsplit(url)).hostname:
+    if url is None:
+        return None
+    parts = urlsplit(url)
+    if "." not in parts.hostname or parts.username is not None:
         return None
     return urlunsplit(parts._replace(path=parts.path or "/"))
 
