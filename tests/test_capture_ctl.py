@@ -39,7 +39,7 @@ os.execv({real!r}, ["date", *args])
 
 
 def pull_commands(host: str, data: str, dest: Path) -> list[tuple[str, list[str]]]:
-    """What ctl.sh pull issued for U4 before targets existed, at 74902d8, with U4's host and data folder."""
+    """The commands that ctl.sh pull issued before targets existed, at 74902d8, for this host and data folder."""
     backup = f"sqlite3.connect(\"file:{data}/state/tasks.sqlite?mode=ro\", uri=True).backup(sqlite3.connect(\"/root/tasks-pull.sqlite\"))"
     return [
         ("ssh", [host, f"python3 -c 'import sqlite3; {backup}'"]),
@@ -85,17 +85,21 @@ def ctl(tmp_path):
     return SimpleNamespace(root=root, run=run, version=root / "capture" / "VERSION")
 
 
-def test_every_target_names_a_data_folder_the_unit_can_write_and_arguments_run_accepts():
+def test_every_target_has_its_own_pull_folder_a_data_folder_the_unit_can_write_and_arguments_run_accepts():
     targets = sorted(DEPLOY.glob("*.env"))
     assert {t.stem for t in targets} >= {"u4", "c5-pilot"}
+    pulls = []
     for target in targets:
         show = 'set -eu; source "$1"; printf "%s\\n" "$CTL_HOST" "$CTL_PULL" "$LIVECAPTURE_DATA" "$LIVECAPTURE_ARGS"'
         out = subprocess.run(["bash", "-c", show, "_", str(target)], capture_output=True, text=True, check=True).stdout
         host, pull, data, args = out.splitlines()
-        assert host.startswith("root@") and pull.startswith("data/captures") and data.split("/")[:3] == ["", "srv", "capture"]
+        assert host.startswith("root@") and data.split("/")[:3] == ["", "srv", "capture"], target.name
+        pulls.append(Path(pull))
         # systemd splits an unbraced $LIVECAPTURE_ARGS at whitespace.
         run = cli.parser().parse_args(["run", "--data", "/x", *args.split()])
         assert run.command == "run", target.name
+    # A pull into another target's folder would overwrite its task table and mix the two capture sets.
+    assert not [(a, b) for a in pulls for b in pulls if a is not b and a.is_relative_to(b)]
 
 
 def test_u4_deploy_refuses_before_its_time_and_runs_after_it(ctl):
