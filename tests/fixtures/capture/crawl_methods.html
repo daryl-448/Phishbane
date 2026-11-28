@@ -1,0 +1,96 @@
+<!doctype html>
+<html><head><title>Wallet methods</title><script src="hook_evm.js"></script></head>
+<body>
+<pre id="out"></pre>
+<script>
+// Each method the stub answers, called once through window.ethereum or window.solana by a page that holds its account.
+const PERMIT2 = '0x000000000022D473030F116dDEE9F6B43aC78BA3';
+const HASH = '0x' + '22'.repeat(32);
+const increaseAllowance = (spender, amount) => calldata('0x39509351', spender, amount);
+const permit2Approve = (token, spender, amount, expiration) => calldata('0x87517c45', token, spender, amount, expiration);
+const balanceOf = (owner) => calldata('0x70a08231', owner);
+const permit2 = (primaryType, message) => ({
+  types: { EIP712Domain: DOMAIN.filter((f) => f.name !== 'version') },
+  primaryType,
+  domain: { name: 'Permit2', chainId: 1, verifyingContract: PERMIT2 },
+  message,
+});
+const details = (amount) => ({ token: TOKEN, amount: amount.toString(), expiration: '1893456000', nonce: '0' });
+const LEGACY_TYPED = [{ type: 'string', name: 'message', value: 'hi' }];
+
+finish(async () => {
+  const code = (p) => p.then(() => 'ok', (e) => e.code);
+  const [account] = await ethereum.request({ method: 'eth_requestAccounts' });
+  const calls = [
+    ['eth_accounts', []],
+    ['wallet_requestPermissions', [{ eth_accounts: {} }]],
+    ['wallet_getPermissions', []],
+    ['eth_chainId', []],
+    ['net_version', []],
+    ['wallet_switchEthereumChain', [{ chainId: '0x89' }]],
+    ['wallet_addEthereumChain', [{ chainId: '0x1', chainName: 'Ethereum', rpcUrls: ['https://rpc.invalid'] }]],
+    ['wallet_watchAsset', [{ type: 'ERC20', options: { address: TOKEN, symbol: 'USDC', decimals: 6 } }]],
+    ['wallet_getCapabilities', [account]],
+    ['web3_clientVersion', []],
+    ['eth_syncing', []],
+    ['eth_blockNumber', []],
+    ['eth_gasPrice', []],
+    ['eth_maxPriorityFeePerGas', []],
+    ['eth_feeHistory', ['0x4', 'latest', [25, 75]]],
+    ['eth_estimateGas', [{ from: account, to: TOKEN, data: approve(SPENDER, MAX) }]],
+    ['eth_getBalance', [account, 'latest']],
+    ['eth_getTransactionCount', [account, 'latest']],
+    ['eth_call', [{ to: TOKEN, data: balanceOf(account) }, 'latest']],
+    ['eth_getCode', [TOKEN, 'latest']],
+    ['eth_getBlockByNumber', ['latest', false]],
+    ['eth_getBlockByHash', [HASH, false]],
+    ['eth_getTransactionReceipt', [HASH]],
+    ['eth_getTransactionByHash', [HASH]],
+    ['personal_sign', ['0x68656c6c6f', account]],
+    ['eth_sendTransaction', [{ from: account, to: TOKEN, data: approve(SPENDER, MAX) }]],
+    ['eth_sendTransaction', [{ from: account, to: TOKEN, data: increaseAllowance(SPENDER, MAX) }]],
+    ['eth_sendTransaction', [{ from: account, to: NFT, data: setApprovalForAll(OPERATOR, true) }]],
+    ['eth_sendTransaction', [{ from: account, to: PERMIT2, data: permit2Approve(TOKEN, SPENDER, (1n << 160n) - 1n, 1893456000n) }]],
+    ['eth_sendTransaction', [{ from: account, to: account, value: '0x1' }]],
+    ['eth_signTransaction', [{ from: account, to: TOKEN, data: approve(SPENDER, 1n) }]],
+    ['eth_sendRawTransaction', ['0x02f8']],
+    ['eth_sign', [account, HASH]],
+    ['eth_signTypedData', [LEGACY_TYPED, account]],
+    ['eth_signTypedData_v1', [LEGACY_TYPED, account]],
+    ['eth_signTypedData_v3', [account, JSON.stringify(permit(SPENDER, MAX))]],
+    ['eth_signTypedData_v4', [account, JSON.stringify(permitSingle(SPENDER, MAX))]],
+    ['eth_signTypedData_v4', [account, permit2('PermitBatch', { details: [details(MAX)], spender: SPENDER, sigDeadline: '1893456000' })]],
+    ['eth_signTypedData_v4', [account, JSON.stringify(permit2('PermitTransferFrom', {
+      permitted: { token: TOKEN, amount: MAX.toString() }, spender: SPENDER, nonce: '0', deadline: '1893456000',
+    }))]],
+    ['eth_signTypedData_v4', [account, JSON.stringify(permit2('PermitBatchTransferFrom', {
+      permitted: [{ token: TOKEN, amount: MAX.toString() }], spender: SPENDER, nonce: '0', deadline: '1893456000',
+    }))]],
+    ['wallet_sendCalls', [{
+      version: '2.0.0', chainId: '0x1', from: account,
+      calls: [{ to: TOKEN, data: approve(SPENDER, 1n) }, { to: NFT, data: setApprovalForAll(OPERATOR, true) }],
+    }]],
+    ['wallet_frobnicate', []],
+  ];
+  const out = [];
+  for (const [method, params] of calls) out.push(await code(ethereum.request({ method, params })));
+  const callback = (send) => new Promise((resolve) => send((error) => resolve(error ? error.code : 'ok')));
+  out.push(await code(ethereum.enable()));
+  out.push(await code(ethereum.send('eth_chainId', [])));
+  out.push(await callback((cb) => ethereum.sendAsync({ id: 1, jsonrpc: '2.0', method: 'eth_accounts', params: [] }, cb)));
+  out.push(await callback((cb) => ethereum.send({ id: 2, jsonrpc: '2.0', method: 'eth_sign', params: [account, HASH] }, cb)));
+  out.push(ethereum.send({ id: 3, jsonrpc: '2.0', method: 'eth_coinbase', params: [] }).result === account ? 'ok' : 'wrong');
+  out.push(await callback((cb) => ethereum.sendAsync([
+    { id: 4, jsonrpc: '2.0', method: 'eth_chainId', params: [] }, { id: 5, jsonrpc: '2.0', method: 'eth_blockNumber', params: [] },
+  ], cb)));
+  out.push(await code(solana.connect()));
+  out.push(await code(solana.signTransaction({})));
+  out.push(await code(solana.signAllTransactions([{}])));
+  out.push(await code(solana.signAndSendTransaction({})));
+  out.push(await code(solana.signMessage(new Uint8Array(4))));
+  out.push(await code(solana.request({ method: 'signTransaction', params: { message: 'x' } })));
+  out.push(await code(window.phantom.solana.disconnect()));
+  return out;
+});
+</script>
+</body></html>

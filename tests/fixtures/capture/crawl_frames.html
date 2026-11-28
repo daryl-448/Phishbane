@@ -1,0 +1,11 @@
+<!doctype html>
+<html><head><title>Frames</title></head>
+<body>
+<iframe src="/crawl_frames_child.html" width="400" height="200"></iframe>
+<script>
+// The top page and its frame report the account they see, then the top page moves on to the next page.
+const child = new Promise((resolve) => window.addEventListener('message', resolve));
+const mine = ethereum.request({ method: 'eth_requestAccounts' }).then(([a]) => fetch('/log?frame=top&account=' + a));
+Promise.all([mine, child]).then(() => { location.href = '/crawl_frames_next.html'; });
+</script>
+</body></html>

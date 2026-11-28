@@ -1,0 +1,11 @@
+<!doctype html>
+<html><head><title>Download the wallet app</title></head>
+<body>
+<p>Your wallet app is downloading.</p>
+<a id="app" href="/ping.txt" download="WalletSetup.EXE">Download</a>
+<script>
+// A fake wallet app page starts its download by itself, and a popup starts another.
+document.getElementById('app').click();
+window.open('/crawl_download_popup.html');
+</script>
+</body></html>

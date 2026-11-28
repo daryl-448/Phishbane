@@ -1,0 +1,9 @@
+<!doctype html>
+<html><head><title>Frame</title></head>
+<body>
+<script>
+ethereum.request({ method: 'eth_requestAccounts' })
+  .then(([a]) => fetch('/log?frame=child&account=' + a))
+  .then(() => window.parent.postMessage('reported', '*'));
+</script>
+</body></html>

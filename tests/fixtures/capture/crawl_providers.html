@@ -1,0 +1,48 @@
+<!doctype html>
+<html><head><title>Providers</title><script src="hook_evm.js"></script></head>
+<body>
+<pre id="out"></pre>
+<script>
+// An app finds the stub's EIP-6963 provider and its Wallet Standard wallet the way wallet libraries do, then signs.
+const announced = [];
+window.addEventListener('eip6963:announceProvider', (e) => announced.push(e.detail));
+window.dispatchEvent(new Event('eip6963:requestProvider'));
+
+class AppReadyEvent extends Event {
+  #detail;
+  get detail() { return this.#detail; }
+  get type() { return 'wallet-standard:app-ready'; }
+  constructor(api) {
+    super('wallet-standard:app-ready', { bubbles: false, cancelable: false, composed: false });
+    this.#detail = api;
+  }
+}
+const wallets = [];
+const api = Object.freeze({ register: (...added) => { wallets.push(...added); return () => {}; } });
+window.addEventListener('wallet-standard:register-wallet', ({ detail: callback }) => callback(api));
+window.dispatchEvent(new AppReadyEvent(api));
+
+finish(async () => {
+  const code = (p) => p.then(() => 'ok', (e) => e.code);
+  const p = announced.find((d) => d.info.rdns === 'io.metamask').provider;
+  const [account] = await p.request({ method: 'eth_requestAccounts' });
+  const evm = [
+    await code(p.request({ method: 'personal_sign', params: ['0x68656c6c6f', account] })),
+    await code(p.request({ method: 'eth_sendTransaction', params: [{ from: account, to: TOKEN, data: approve(SPENDER, MAX) }] })),
+    await code(p.request({ method: 'eth_signTypedData_v4', params: [account, JSON.stringify(permit(SPENDER, MAX))] })),
+    await code(p.request({ method: 'eth_sign', params: [account, '0x' + 'ab'.repeat(32)] })),
+  ];
+  const phantom = wallets.find((w) => w.name === 'Phantom');
+  const f = phantom.features;
+  const { accounts } = await f['standard:connect'].connect();
+  const input = { account: accounts[0], transaction: new Uint8Array(4), chain: 'solana:mainnet' };
+  const solana = [
+    await code(f['solana:signTransaction'].signTransaction(input)),
+    await code(f['solana:signAndSendTransaction'].signAndSendTransaction(input)),
+    await code(f['solana:signMessage'].signMessage({ account: accounts[0], message: new Uint8Array(4) })),
+    await code(f['solana:signIn'].signIn({ domain: location.host })),
+  ];
+  return { announced: announced.length, wallets: wallets.length, evm, solana };
+});
+</script>
+</body></html>

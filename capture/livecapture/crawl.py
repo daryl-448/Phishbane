@@ -1,4 +1,5 @@
-"""Load one task in a fresh browser context and follow the capture protocol in DESIGN.md "Live capture"."""
+"""Load one task in a fresh browser context and follow capture protocol version 2: DESIGN.md "Live capture", and
+"Crypto scams", "Crawler"."""
 
 from __future__ import annotations
 
@@ -13,15 +14,17 @@ import string
 import threading
 import time
 import uuid
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from playwright.sync_api import sync_playwright
 
+from . import wallet
 from .feeds import MAX_URL, atomic_write
 from .taskdb import Task
 
@@ -121,9 +124,10 @@ class Browser:
 
 
 class Session:
-    """A fresh context with the instrument installed. Records events, requests, and navigations in arrival order."""
+    """A fresh context with a fresh stub wallet and the instrument installed. Records events, requests, navigations,
+    and downloads in arrival order."""
 
-    def __init__(self, browser: Browser):
+    def __init__(self, browser: Browser, *, fake_holdings: bool = False):
         self.events: list[dict] = []
         self.requests: list[dict] = []
         self.navigations: list[dict] = []
@@ -131,9 +135,12 @@ class Session:
         self.crashed = False
         self._request_index: dict = {}
         self.context = browser.new_context()
-        self.context.add_init_script(FORWARDER + INSTRUMENT)
+        # One key per context, so every frame and page of the capture sees one address.
+        self.wallet = wallet.new_wallet()
+        self.context.add_init_script(FORWARDER + wallet.stub_script(self.wallet, fake_holdings=fake_holdings) + INSTRUMENT)
         self.context.on("request", self._on_request)
         self.context.on("response", self._on_response)
+        self.context.on("page", lambda page: page.on("download", self._on_download))
         self.page = self.context.new_page()
         self.page.on("console", self._on_console)
         self.page.on("crash", lambda _: setattr(self, "crashed", True))
@@ -147,8 +154,13 @@ class Session:
             event = json.loads(text[len(PREFIX):])
         except ValueError:
             return
-        if isinstance(event, dict) and event.get("src") == "page":
+        if isinstance(event, dict) and event.get("src") in ("page", "stub"):
             self.events.append(event)
+
+    def _on_download(self, download) -> None:
+        """The context refuses the file; Playwright still reports that the page started it."""
+        name = download.suggested_filename
+        self.crawler("download", url=download.url[:MAX_URL], filename=name, extension=PurePosixPath(name).suffix[1:].lower())
 
     def _on_request(self, request) -> None:
         if len(self.requests) < MAX_REQUESTS:
@@ -228,6 +240,24 @@ def pick_fields(events: list[dict], live_docs) -> list[dict]:
     return sorted(fields, key=lambda e: (e.get("kind") != "identifier", not top.get(e.get("doc"), False)))
 
 
+def unmatched_stub_calls(events: list[dict]) -> list[dict]:
+    """Stub calls with no wallet_request of the same top and method, counted as multisets: paths the hook missed.
+    A page event's top is its document's doc_start top."""
+    top = {e.get("doc"): e.get("top") for e in events if e.get("src") == "page" and e.get("type") == "doc_start"}
+    hooked = Counter(
+        (top.get(e.get("doc")), e.get("method")) for e in events if e.get("src") == "page" and e.get("type") == "wallet_request"
+    )
+    missed = []
+    for e in events:
+        if e.get("src") == "stub" and e.get("type") == "stub_call":
+            key = (e.get("top"), e.get("method"))
+            if hooked[key]:
+                hooked[key] -= 1
+            else:
+                missed.append(e)
+    return missed
+
+
 def _selectors(field_event: dict) -> list[str]:
     """The reported path, then the field's id, then its name. Pages insert nodes after the report, which can leave
     the path pointing at another element or at none."""
@@ -295,10 +325,10 @@ class Capture:
 
 
 class _Protocol:
-    def __init__(self, browser: Browser, task: Task, stop, rng: random.Random):
+    def __init__(self, browser: Browser, task: Task, stop, rng: random.Random, fake_holdings: bool):
         self.task, self.stop, self.rng = task, stop, rng
         self.deadline = time.monotonic() + CAPTURE_S
-        self.s = Session(browser)
+        self.s = Session(browser, fake_holdings=fake_holdings)
         self.page = self.s.page
         self.snapshots: list[dict] = []
         self.screenshots: dict[str, bytes] = {}
@@ -422,9 +452,22 @@ class _Protocol:
             self.page.wait_for_timeout(self.left(self.rng.uniform(0.06, 0.12)))
 
 
-def capture(browser: Browser, task: Task, *, sources: list[str], code_version: str, stop=lambda: False, rng=None) -> Capture:
+def capture(
+    browser: Browser, task: Task, *, sources: list[str], code_version: str, stop=lambda: False, rng=None,
+    fake_holdings: bool = False,
+) -> Capture:
     """Run the protocol on one task. Raises Abandoned when stop() turns true; any other failure is the outcome."""
     started = now_ms()
+    head = {
+        "schema": 2,
+        "task": task.record() | {"sources": sources},
+        "crawler": {
+            "code_version": code_version,
+            "browser_version": browser.version,
+            "user_agent": browser.user_agent,
+            "viewport": VIEWPORT,
+        },
+    }
     fired = threading.Event()
 
     def bite():
@@ -436,7 +479,7 @@ def capture(browser: Browser, task: Task, *, sources: list[str], code_version: s
     watchdog.start()
     proto = None
     try:
-        proto = _Protocol(browser, task, stop, rng or random.Random())
+        proto = _Protocol(browser, task, stop, rng or random.Random(), fake_holdings)
         outcome, error = proto.run()
     except Abandoned:
         raise
@@ -457,15 +500,9 @@ def capture(browser: Browser, task: Task, *, sources: list[str], code_version: s
     s = proto.s if proto else None
     if s is not None:
         s.crawler("end", outcome=outcome)
+    head["crawler"]["wallet"] = {"evm": s and s.wallet.evm, "solana": s and s.wallet.solana, "fake_holdings": fake_holdings}
     record = {
-        "schema": 1,
-        "task": task.record() | {"sources": sources},
-        "crawler": {
-            "code_version": code_version,
-            "browser_version": browser.version,
-            "user_agent": browser.user_agent,
-            "viewport": VIEWPORT,
-        },
+        **head,
         "started_at": started,
         "finished_at": now_ms(),
         "outcome": outcome,

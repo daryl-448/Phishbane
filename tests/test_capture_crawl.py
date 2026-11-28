@@ -1,15 +1,50 @@
-"""The capture protocol end to end through crawl.py on a fixture login page."""
+"""Capture protocol version 2 end to end through crawl.py on fixture pages."""
 
 import gzip
+import html
 import json
 import os
+import re
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
-from livecapture.crawl import capture, pick_fields, write_capture
+import pytest
+from livecapture import crawl, wallet
+from livecapture.crawl import capture, pick_fields, unmatched_stub_calls, write_capture
 from livecapture.taskdb import new_task
+from playwright.sync_api import BrowserContext
+
+SPENDER = "0x9008d19f58aabd9ed0d60971565aa8510560ab41"  # hook_evm.js
+APPROVE, INCREASE, APPROVE_ALL, PERMIT2_APPROVE = "0x095ea7b3", "0x39509351", "0xa22cb465", "0x87517c45"
+
+
+def task_for(capture_server, name: str, label: str = "phish"):
+    source, kind = ("openphish", "feed") if label == "phish" else ("tranco", "home")
+    return new_task(f"{capture_server.url}/{name}", label, source, kind, 1.0)
+
+
+def run(browser, capture_server, name: str, label: str = "phish", **options) -> crawl.Capture:
+    return capture(browser, task_for(capture_server, name, label), sources=[], code_version="test", **options)
+
+
+def events_of(rec: dict, src: str, type: str) -> list[dict]:
+    return [e for e in rec["events"] if e["src"] == src and e["type"] == type]
+
+
+def wallet_requests(rec: dict) -> list[dict]:
+    """Each wallet_request without t, src, doc, and type, with its null fields dropped."""
+    drop = ("t", "src", "doc", "type")
+    return [{k: v for k, v in e.items() if k not in drop and v is not None} for e in events_of(rec, "page", "wallet_request")]
+
+
+def page_out(cap: crawl.Capture, trigger: str) -> dict:
+    """The JSON that a fixture wrote into its #out element, as the snapshot with this trigger holds it."""
+    _, page = cap.snapshot_html(trigger)
+    return json.loads(html.unescape(re.search(r'<pre id="out">(.*?)</pre>', page, re.S)[1]))
 
 
 def test_capture_types_into_the_identifier_and_never_records_the_value(browser, capture_server, tmp_path):
@@ -90,3 +125,151 @@ def test_click_finds_a_field_whose_path_went_stale(browser, capture_server):
     assert field["via"] == "parse" and click["selector"] == 'css=input[id="contact-email"]' and "error" not in click
     assert any(e["type"] == "input" for e in rec["events"])
     assert [s["trigger"] for s in rec["snapshots"]] == ["loaded", "focus", "typed"]
+
+
+# Wallet methods through the stub: crawl_methods.html calls each once, through window.ethereum, then window.solana.
+EVM_CALLS = [  # (method, selector, primary_type)
+    ("eth_requestAccounts", None, None),
+    *[(m, None, None) for m in (
+        "eth_accounts", "wallet_requestPermissions", "wallet_getPermissions", "eth_chainId", "net_version",
+        "wallet_switchEthereumChain", "wallet_addEthereumChain", "wallet_watchAsset", "wallet_getCapabilities",
+        "web3_clientVersion", "eth_syncing", "eth_blockNumber", "eth_gasPrice", "eth_maxPriorityFeePerGas",
+        "eth_feeHistory", "eth_estimateGas", "eth_getBalance", "eth_getTransactionCount", "eth_call", "eth_getCode",
+        "eth_getBlockByNumber", "eth_getBlockByHash", "eth_getTransactionReceipt", "eth_getTransactionByHash",
+        "personal_sign",
+    )],
+    ("eth_sendTransaction", APPROVE, None),
+    ("eth_sendTransaction", INCREASE, None),
+    ("eth_sendTransaction", APPROVE_ALL, None),
+    ("eth_sendTransaction", PERMIT2_APPROVE, None),
+    ("eth_sendTransaction", None, None),  # to the connected account
+    ("eth_signTransaction", APPROVE, None),
+    ("eth_sendRawTransaction", None, None),
+    ("eth_sign", None, None),
+    ("eth_signTypedData", None, None),
+    ("eth_signTypedData_v1", None, None),
+    ("eth_signTypedData_v3", None, "Permit"),
+    ("eth_signTypedData_v4", None, "PermitSingle"),
+    ("eth_signTypedData_v4", None, "PermitBatch"),
+    ("eth_signTypedData_v4", None, "PermitTransferFrom"),
+    ("eth_signTypedData_v4", None, "PermitBatchTransferFrom"),
+    ("wallet_sendCalls", APPROVE, None),
+    ("wallet_frobnicate", None, None),
+    ("eth_requestAccounts", None, None),  # enable()
+    ("eth_chainId", None, None),  # send(method, params)
+    ("eth_accounts", None, None),  # sendAsync(payload, callback)
+    ("eth_sign", None, None),  # send(payload, callback)
+    ("eth_coinbase", None, None),  # send(payload)
+    ("eth_chainId", None, None),  # sendAsync(batch, callback)
+    ("eth_blockNumber", None, None),
+]
+SOLANA_CALLS = ["connect", "signTransaction", "signAllTransactions", "signAndSendTransaction", "signMessage", "signTransaction", "disconnect"]
+REJECTED = {
+    "eth_sendTransaction", "eth_signTransaction", "eth_sendRawTransaction", "eth_sign", "eth_signTypedData",
+    "eth_signTypedData_v1", "eth_signTypedData_v3", "eth_signTypedData_v4", "wallet_sendCalls", "signTransaction",
+    "signAllTransactions", "signAndSendTransaction", "signMessage",
+}
+
+
+@pytest.fixture(scope="module")
+def methods(browser, capture_server) -> dict:
+    return run(browser, capture_server, "crawl_methods.html").record
+
+
+def test_each_wallet_method_through_the_stub_gives_one_decoded_request(methods):
+    got = [(r["surface"], r["method"], r.get("selector"), r.get("primary_type")) for r in wallet_requests(methods)]
+    assert got == [("ethereum", *c) for c in EVM_CALLS] + [("solana", m, None, None) for m in SOLANA_CALLS]
+    calls = [(c["method"], c["answer"]) for c in events_of(methods, "stub", "stub_call")]
+    expected = [m for _, m, _, _ in got]
+    assert calls == [(m, "unsupported" if m == "wallet_frobnicate" else "reject" if m in REJECTED else "result") for m in expected]
+    assert unmatched_stub_calls(methods["events"]) == []
+
+
+def test_self_transfer_through_the_stub_is_self_and_the_address_is_never_emitted(methods):
+    transfer = [r for r in wallet_requests(methods) if r["method"] == "eth_sendTransaction" and "selector" not in r]
+    assert [r["to"] for r in transfer] == ["self"]
+    assert [r.get("spender") for r in wallet_requests(methods) if r.get("selector") == APPROVE] == [SPENDER, SPENDER, SPENDER]
+    evm = methods["crawler"]["wallet"]["evm"]
+    assert evm[2:] not in json.dumps([e for e in methods["events"] if e["src"] == "page"]).lower()
+
+
+def test_unmatched_stub_calls_counts_calls_per_top_and_method():
+    starts = [
+        {"src": "page", "type": "doc_start", "doc": "top", "top": True},
+        {"src": "page", "type": "doc_start", "doc": "frame", "top": False},
+    ]
+    request = lambda doc, method: {"src": "page", "type": "wallet_request", "doc": doc, "method": method}
+    call = lambda top, method: {"src": "stub", "type": "stub_call", "doc": None, "top": top, "method": method}
+    events = starts + [
+        call(True, "eth_chainId"), request("top", "eth_chainId"), call(True, "eth_chainId"),
+        call(False, "personal_sign"), request("top", "personal_sign"), call(True, "personal_sign"),
+    ]
+    assert unmatched_stub_calls(events) == [call(True, "eth_chainId"), call(False, "personal_sign")]
+
+
+def test_page_that_only_reads_window_ethereum_gives_a_probe_and_nothing_more(browser, capture_server):
+    rec = run(browser, capture_server, "hook_probe.html").record
+    assert [e["surface"] for e in events_of(rec, "page", "wallet_probe")] == ["ethereum"]
+    assert events_of(rec, "page", "wallet_request") == events_of(rec, "stub", "stub_call") == []
+
+
+def test_phish_and_benign_tasks_get_the_same_init_script(browser, capture_server, monkeypatch):
+    fixed = wallet.Wallet(f"{1:064x}", wallet.evm_address(f"{1:064x}"), "1" * 32)
+    monkeypatch.setattr(wallet, "new_wallet", lambda: fixed)
+    scripts = []
+    add_init_script = BrowserContext.add_init_script
+    monkeypatch.setattr(BrowserContext, "add_init_script", lambda self, script: (scripts.append(script), add_init_script(self, script))[1])
+    for label in ("phish", "benign"):
+        rec = run(browser, capture_server, "login.html", label).record
+        assert rec["schema"] == 2 and rec["task"]["label"] == label
+        assert rec["crawler"]["wallet"] == {"evm": fixed.evm, "solana": fixed.solana, "fake_holdings": False}
+    assert len(scripts) == 2 and scripts[0] == scripts[1] and fixed.key in scripts[0]
+
+
+def test_stub_leaves_a_blank_page_api_counts_alone(browser, capture_server, monkeypatch):
+    def counted(rec: dict) -> list:
+        return [(e["type"], e.get("api"), e.get("counts")) for e in rec["events"] if e["type"] in ("api_first", "counts")]
+
+    with_stub = run(browser, capture_server, "stub_blank.html", "benign").record
+    monkeypatch.setattr(wallet, "stub_script", lambda w, *, fake_holdings: "")
+    without = run(browser, capture_server, "stub_blank.html", "benign").record
+    assert counted(with_stub) == counted(without)
+    assert [e["type"] for e in events_of(with_stub, "page", "doc_start")] == ["doc_start"]
+    assert with_stub["crawler"]["wallet"]["evm"] != without["crawler"]["wallet"]["evm"]  # a fresh key per capture
+
+
+def test_top_page_its_frame_and_the_next_page_see_one_address(browser, capture_server):
+    rec = run(browser, capture_server, "crawl_frames.html").record
+    reports = [parse_qs(urlsplit(r["url"]).query) for r in rec["requests"] if urlsplit(r["url"]).path == "/log"]
+    evm = rec["crawler"]["wallet"]["evm"]
+    assert sorted((q["frame"][0], q["account"][0]) for q in reports) == [("child", evm), ("next", evm), ("top", evm)]
+    assert rec["navigations"][-1]["url"].endswith("/crawl_frames_next.html")
+
+
+def test_stubs_eip6963_provider_and_wallet_standard_wallet_each_give_one_request_per_call(browser, capture_server):
+    cap = run(browser, capture_server, "crawl_providers.html")
+    rec = cap.record
+    by_surface = {}
+    for r in wallet_requests(rec):
+        by_surface.setdefault(r["surface"], []).append(r["method"])
+    assert by_surface == {
+        "eip6963": ["eth_requestAccounts", "personal_sign", "eth_sendTransaction", "eth_signTypedData_v4", "eth_sign"],
+        "wallet_standard": ["standard:connect", "solana:signTransaction", "solana:signAndSendTransaction", "solana:signMessage", "solana:signIn"],
+    }
+    assert unmatched_stub_calls(rec["events"]) == []
+    out = page_out(cap, "loaded")
+    assert out == {"announced": 1, "wallets": 1, "evm": ["ok", 4001, 4001, 4001], "solana": [4001] * 4}
+
+
+def test_downloads_are_recorded_with_their_extension_and_never_saved(browser, capture_server, tmp_path):
+    started = time.time()
+    cap = run(browser, capture_server, "crawl_download.html")
+    downloads = sorted((e["url"], e["filename"], e["extension"]) for e in events_of(cap.record, "crawler", "download"))
+    ping = f"{capture_server.url}/ping.txt"
+    assert downloads == [(ping, "WalletSetup.EXE", "exe"), (ping, "wallet-setup.tar.gz", "gz")]
+    path = write_capture(tmp_path, cap)
+    shots = [s["screenshot"] for s in cap.record["snapshots"] if s["screenshot"]]
+    assert sorted(p.name for p in path.parent.iterdir()) == sorted([path.name, *shots])
+    artifacts = Path(tempfile.gettempdir()).glob("playwright-artifacts-*/*")
+    assert [p for p in artifacts if p.stat().st_mtime >= started] == []
+

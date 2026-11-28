@@ -1,0 +1,7 @@
+<!doctype html>
+<html><head><title>Next</title></head>
+<body>
+<script>
+ethereum.request({ method: 'eth_requestAccounts' }).then(([a]) => fetch('/log?frame=next&account=' + a));
+</script>
+</body></html>
