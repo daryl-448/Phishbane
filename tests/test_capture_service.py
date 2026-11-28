@@ -336,6 +336,38 @@ def test_process_gives_each_task_the_holdings_of_its_mode(tmp_path, monkeypatch,
     assert arms == {t.task_id: expected(t.task_id) for t in tasks}
 
 
+class FakeBrowser:
+    dead, captures = False, 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def close(self):
+        pass
+
+
+@pytest.mark.parametrize("mode, fake", [("empty", False), ("fake", True)])
+def test_once_and_serve_give_crawl_capture_the_holdings_of_their_mode(tmp_path, monkeypatch, mode, fake):
+    arms = []
+
+    def capture(browser, task, *, fake_holdings, **kwargs):
+        arms.append((task.url, fake_holdings))
+        if task.url == "https://served.test/":
+            signal.raise_signal(signal.SIGTERM)  # serve stops after this task, as on a systemd stop
+        return crawl.Capture({"task": task.record(), "started_at": 1.0, "finished_at": 2.0, "outcome": "loaded"})
+
+    monkeypatch.setattr(crawl, "Browser", FakeBrowser)
+    monkeypatch.setattr(crawl, "capture", capture)
+    assert service.once(tmp_path / "once", "https://once.test/", "phish", mode) is not None
+    db = TaskDB(service.Paths(tmp_path / "serve").db)
+    db.enqueue([new_task("https://served.test/", "phish", "metamask", "feed", 1.0)], seen_at=1.0)
+    assert service.serve(tmp_path / "serve", phish_feeds={}, benign_lists={}, benign_queue=0, holdings=mode) == 0
+    assert arms == [("https://once.test/", fake), ("https://served.test/", fake)]
+
+
 def test_split_holdings_depend_on_the_task_id_alone_and_halve_the_tasks():
     ids = [new_task(f"https://site{i}.test/", "phish", "x", "feed", 0).task_id for i in range(1000)]
     split = service.HOLDINGS["split"]
