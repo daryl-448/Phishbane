@@ -419,6 +419,8 @@ def test_chainpatrol_gives_each_site_and_page_once_without_listing_pages():
         {"id": 12, "type": "URL", "content": "*.evil.test"},
         {"id": 13, "type": "PAGE", "content": "https://drain.test/claim"},
         {"id": 14, "type": "URL", "content": "etherscan.io"},
+        {"id": 15, "type": "PAGE", "content": "fake-wallet.download.it/android"},
+        {"id": 16, "type": "PAGE", "content": "www.memuplay.com/download-en-com.fake.wallet-on-pc.html"},
     ])
     assert PHISH_FEEDS["chainpatrol"].parse(saved) == [
         "https://sample-48.test/", "https://hosted.example/view/sample/home",

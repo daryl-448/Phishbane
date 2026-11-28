@@ -39,12 +39,13 @@ CHAINPATROL_WINDOW = timedelta(hours=48)
 # A sweep that runs past either limit fails the poll, so it cannot hold up the capture loop for long.
 CHAINPATROL_MAX_PAGES = 50
 CHAINPATROL_BUDGET_S = 120
-# Block explorers and app stores, by registered domain or by host. ChainPatrol blocks pages there, such as a scam
-# token's explorer page or a fake wallet's store page, but the page the crawler would load is not the scammer's.
+# Block explorers, app stores, and download portals, by registered domain or by host. ChainPatrol blocks pages there,
+# such as a scam token's explorer page or a fake wallet's store page, but the page the crawler would load is not the
+# scammer's.
 LISTING_SITES = frozenset({
     "oklink.com", "blockscout.com", "etherscan.io", "bscscan.com", "polygonscan.com", "arbiscan.io", "basescan.org",
     "solscan.io", "tronscan.org", "coinmarketcap.com", "coingecko.com", "apkmirror.com", "apkpure.com", "apkpure.net",
-    "apkbog.com", "uptodown.com", "appbrain.com", "play.google.com", "apps.apple.com",
+    "apkbog.com", "uptodown.com", "appbrain.com", "play.google.com", "apps.apple.com", "download.it", "memuplay.com",
 })
 
 # Bundled suffix snapshot, no network, private suffixes included (as in antiphish/views.py).
