@@ -106,11 +106,16 @@ def _tree_inputs(margin: np.ndarray, rows: pl.DataFrame) -> np.ndarray:
     return np.column_stack([margin, rows.select(NUMERIC).to_numpy()])
 
 
+def kit_keys(rows: pl.DataFrame) -> list[pl.Series]:
+    """The exact kit keys of each row: a hash of its KIT_COUNTS and a hash of its set of DOM path keys. Hashes compare
+    only within one process."""
+    return [rows.select(KIT_COUNTS).hash_rows(), rows["dom_keys"].list.sort().hash()]
+
+
 def kit_groups(rows: pl.DataFrame) -> np.ndarray:
-    """A kit id for each row. Rows that share all KIT_COUNTS or the exact set of DOM path keys are one kit, and kits
-    join transitively. The registered domain is left out, because on train it joins 16% of the rows into one kit."""
-    keys = [rows.select(KIT_COUNTS).hash_rows(), rows["dom_keys"].list.sort().hash()]
-    ids = [k.rank("dense").to_numpy().astype(np.int64) - 1 for k in keys]
+    """A kit id for each row. Rows that share either kit key (kit_keys) are one kit, and kits join transitively. The
+    registered domain is left out, because on train it joins 16% of the rows into one kit."""
+    ids = [k.rank("dense").to_numpy().astype(np.int64) - 1 for k in kit_keys(rows)]
     n, n_counts = rows.height, ids[0].max() + 1
     nodes = np.concatenate([n + ids[0], n + n_counts + ids[1]])  # row i links to one node per key value
     size = n + n_counts + ids[1].max() + 1
