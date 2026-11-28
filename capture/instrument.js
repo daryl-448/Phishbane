@@ -412,7 +412,7 @@
   const LEARN_METHODS = table({ eth_accounts: 1, eth_requestAccounts: 1, eth_chainId: 1 });
   const EVM_CALLS = table({ request: 1, enable: 1, send: 1, sendAsync: 1 });
   const SOLANA_CALLS = table({
-    connect: 1, signTransaction: 1, signAllTransactions: 1, signAndSendTransaction: 1, signMessage: 1, request: 1,
+    connect: 1, disconnect: 1, signTransaction: 1, signAllTransactions: 1, signAndSendTransaction: 1, signMessage: 1, request: 1,
   });
 
   const walletRequest = (surface, method) => ({

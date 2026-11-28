@@ -369,7 +369,8 @@ def test_eip6963_announces_a_frozen_metamask(open_tab, wallet):
     tab = open_tab("stub_eip6963.html", stub(wallet))
     out = tab.out()
     assert out["counts"] == [0, 1, 2]
-    assert out["frozen"] == [True, True, True]
+    # As MetaMask does: the detail and its info are frozen, the provider is not, so strict page code may set on it.
+    assert out["frozen"] == [True, True, False] and out["writable"] is True
     assert out["info"]["name"] == "MetaMask" and out["info"]["rdns"] == "io.metamask"
     assert re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", out["info"]["uuid"])
     assert out["info"]["icon"].startswith("data:image/")

@@ -342,7 +342,8 @@
     const out = respond(EVM, methodOrPayload, paramsOrCallback);
     return settle(out.answer === 'result' ? result({ id: ++rpcId, jsonrpc: '2.0', result: out.value }) : out);
   };
-  const ethereum = freeze({
+  // Not frozen, like MetaMask's: old kits set properties on window.ethereum, which throws on a frozen object in strict code.
+  const ethereum = {
     isMetaMask: true,
     get chainId() { return chain; },
     get networkVersion() { return '' + Big(chain); },
@@ -359,7 +360,7 @@
     off: evmEvents.off,
     removeListener: evmEvents.off,
     removeAllListeners: evmEvents.removeAll,
-  });
+  };
   const uuid = () => {
     const b = random(16);
     b[6] = (b[6] & 0x0f) | 0x40;
@@ -433,7 +434,6 @@
     removeAllListeners: solanaEvents.removeAll,
   };
   for (const name in SOLANA) solana[name] = (arg) => settle(respond(SOLANA, name, arg));
-  freeze(solana);
 
   // Wallet Standard features: each `namespace:method` feature carries a method of that name.
   const STANDARD = table({
@@ -487,7 +487,7 @@
   const define = (name, value) => defProp(W, name, { value, writable: true, enumerable: true, configurable: true });
   define('ethereum', ethereum);
   define('solana', solana);
-  define('phantom', freeze({ solana }));
+  define('phantom', { solana });
   apply(listen, W, ['eip6963:requestProvider', announce]);
   announce();
   apply(dispatch, W, [new RegisterWalletEvent(({ register }) => register(wallet))]);

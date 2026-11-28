@@ -17,6 +17,7 @@ window.addEventListener('eip6963:announceProvider', (e) => announced.push(e.deta
     frozen: [Object.isFrozen(detail), Object.isFrozen(info), Object.isFrozen(provider)],
     info: { name: info.name, rdns: info.rdns, uuid: info.uuid, icon: info.icon.split(',')[0] },
     isWindowEthereum: provider === window.ethereum,
+    writable: (() => { 'use strict'; try { window.ethereum.autoRefreshOnNetworkChange = false; return true; } catch (e) { return false; } })(),
     chain: await provider.request({ method: 'eth_chainId' }),
     accounts: await provider.request({ method: 'eth_requestAccounts' }),
   };

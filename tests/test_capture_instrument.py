@@ -286,7 +286,8 @@ def test_legacy_solana_calls_through_both_globals(load):
     events = doc_events(s, "/hook_solana.html")
     assert wallet_requests(events) == [
         {"surface": "solana", "method": m}
-        for m in ("connect", "signTransaction", "signAllTransactions", "signAndSendTransaction", "signMessage", "signTransaction")
+        for m in ("connect", "signTransaction", "signAllTransactions", "signAndSendTransaction", "signMessage", "signTransaction",
+                  "disconnect")
     ]
     assert probes(events) == ["solana"]
     key = "FixtureKey11111111111111111111111111111111"
@@ -294,6 +295,7 @@ def test_legacy_solana_calls_through_both_globals(load):
     assert out["signed"] == {"signed": "tx1"} and out["all"] == [{"signed": "tx2"}, {"signed": "tx3"}]
     assert out["sent"] == {"signature": "sig-tx4"} and out["message"] == {"signature": [2, 1]}
     assert out["request"] == {"method": "signTransaction", "params": {"message": "tx5"}}
+    assert out["disconnected"] is None
 
 
 def test_submit_by_event_and_by_call(load, capture_server):

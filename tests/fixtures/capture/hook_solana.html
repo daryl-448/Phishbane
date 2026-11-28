@@ -13,6 +13,7 @@ const provider = {
   async signAndSendTransaction(tx) { return { signature: 'sig-' + tx }; },
   async signMessage(message) { return { signature: Array.from(message).reverse() }; },
   async request({ method, params }) { return { method, params }; },
+  async disconnect() { this.publicKey = null; },
   on(event, listener) {},
 };
 window.solana = provider;
@@ -31,6 +32,7 @@ window.phantom = { solana: provider };
     sent: await phantom.signAndSendTransaction('tx4'),
     message: await sol.signMessage(new Uint8Array([1, 2])),
     request: await phantom.request({ method: 'signTransaction', params: { message: 'tx5' } }),
+    disconnected: (await sol.disconnect(), window.solana.publicKey),
   };
 })().then(
   (value) => { document.getElementById('out').textContent = JSON.stringify(value); },
