@@ -1,6 +1,7 @@
 """The service loop, the derived benign tasks, and the CLI, against local fixtures."""
 
 import gzip
+import hashlib
 import json
 import os
 import signal
@@ -12,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from livecapture import __main__ as cli
-from livecapture import feeds, service
+from livecapture import crawl, feeds, service
 from livecapture.taskdb import TaskDB, new_task
 
 CAPTURE = Path(__file__).parent.parent / "capture"
@@ -259,20 +260,24 @@ def test_run_options_pick_sources_and_the_holdings_mode(tmp_path, monkeypatch, c
     monkeypatch.setattr(service, "once", lambda *args: calls.append(args) or tmp_path / "record.json.gz")
     data = ["--data", str(tmp_path)]
 
-    assert cli.main(["run", *data, "--feeds", "metamask, certpl", "--benign", "", "--fake-holdings"]) == 0
+    assert cli.main(["run", *data, "--feeds", "metamask, certpl", "--benign", "", "--holdings", "split"]) == 0
     _, kwargs = calls.pop()
     assert list(kwargs["phish_feeds"]) == ["certpl", "metamask"] and kwargs["phish_feeds"]["metamask"] is feeds.PHISH_FEEDS["metamask"]
-    assert kwargs["benign_lists"] == {} and kwargs["capture_options"] == {"fake_holdings": True}
+    assert kwargs["benign_lists"] == {} and kwargs["holdings"] == "split"
     assert cli.main(["run", *data, "--benign", "coingecko,defillama", "--feeds", ""]) == 0
     _, kwargs = calls.pop()
     assert list(kwargs["benign_lists"]) == ["defillama", "coingecko"] and kwargs["phish_feeds"] == {}
+    assert kwargs["holdings"] == "empty"
 
-    assert cli.main(["once", "https://a.test/", *data, "--fake-holdings"]) == 0
-    assert calls.pop() == (tmp_path, "https://a.test/", "benign", {"fake_holdings": True})
+    assert cli.main(["once", "https://a.test/", *data, "--holdings", "fake"]) == 0
+    assert calls.pop() == (tmp_path, "https://a.test/", "benign", "fake")
     assert cli.main(["once", "https://a.test/", *data]) == 0
-    assert calls.pop() == (tmp_path, "https://a.test/", "benign", {})
+    assert calls.pop() == (tmp_path, "https://a.test/", "benign", "empty")
 
     capsys.readouterr()
+    with pytest.raises(SystemExit) as exit:
+        cli.main(["once", "https://a.test/", *data, "--holdings", "half"])
+    assert exit.value.code == 2 and "half" in capsys.readouterr().err
     for option, value in (("--feeds", "openphish,metamaks"), ("--benign", "tranco,coinmarketcap")):
         with pytest.raises(SystemExit) as exit:
             cli.main(["run", *data, "--feeds", "", "--benign", "", option, value])
@@ -290,3 +295,34 @@ def test_run_names_its_feeds_and_benign_lists(tmp_path, monkeypatch, capsys, mis
     with pytest.raises(SystemExit) as exit:
         cli.main(["run", "--data", str(tmp_path), *[w for pair in options.items() for w in pair]])
     assert exit.value.code == 2 and missing in capsys.readouterr().err
+
+
+def fakes_holdings(task_id: str) -> bool:
+    """The split arm as the C5 pilot defines it: fake when sha256 of `holdings:<task id>` is odd."""
+    return int(hashlib.sha256(b"holdings:" + task_id.encode()).hexdigest(), 16) % 2 == 1
+
+
+@pytest.mark.parametrize("mode", ["empty", "fake", "split"])
+def test_process_gives_each_task_the_holdings_of_its_mode(tmp_path, monkeypatch, mode):
+    arms = {}
+
+    def capture(browser, task, *, fake_holdings, **kwargs):
+        arms[task.task_id] = fake_holdings
+        return crawl.Capture({"task": task.record(), "started_at": 1.0, "finished_at": 2.0, "outcome": "loaded"})
+
+    monkeypatch.setattr(crawl, "capture", capture)
+    paths = service.Paths(tmp_path)
+    db = TaskDB(paths.db)
+    tasks = [new_task(f"https://site{i}.test/", "phish", "metamask", "feed", 1.0) for i in range(20)]
+    db.enqueue(tasks, seen_at=1.0)
+    for _ in tasks:
+        service.process(db, None, db.claim(), paths, "test", holdings=mode)
+    expected = {"empty": lambda _: False, "fake": lambda _: True, "split": fakes_holdings}[mode]
+    assert arms == {t.task_id: expected(t.task_id) for t in tasks}
+
+
+def test_split_holdings_depend_on_the_task_id_alone_and_halve_the_tasks():
+    ids = [new_task(f"https://site{i}.test/", "phish", "x", "feed", 0).task_id for i in range(1000)]
+    split = service.HOLDINGS["split"]
+    assert [split(i) for i in ids] == [fakes_holdings(i) for i in ids] == [split(i) for i in ids]
+    assert 450 <= sum(map(split, ids)) <= 550

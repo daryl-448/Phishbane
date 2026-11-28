@@ -39,7 +39,10 @@ def parser() -> argparse.ArgumentParser:
     once.add_argument("--data", type=Path, required=True)
     once.add_argument("--label", choices=("phish", "benign"), default="benign")
     for command in (run, once):
-        command.add_argument("--fake-holdings", action="store_true", help="the stub wallet reports holdings")
+        command.add_argument(
+            "--holdings", choices=service.HOLDINGS, default="empty",
+            help="the stub wallet's holdings: empty, fake, or split between the two by task id (default: empty)",
+        )
     return parser
 
 
@@ -50,12 +53,9 @@ def main(argv=None) -> int:
     if args.command == "status":
         print(json.dumps(service.status(args.data), indent=2, sort_keys=True))
         return 0
-    capture_options = {"fake_holdings": True} if args.fake_holdings else {}
     if args.command == "run":
-        return service.serve(
-            args.data, phish_feeds=args.feeds, benign_lists=args.benign, capture_options=capture_options
-        )
-    record = service.once(args.data, args.url, args.label, capture_options)
+        return service.serve(args.data, phish_feeds=args.feeds, benign_lists=args.benign, holdings=args.holdings)
+    record = service.once(args.data, args.url, args.label, args.holdings)
     print(record)
     return 0 if record else 1
 

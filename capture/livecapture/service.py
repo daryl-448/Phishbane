@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import random
 import shutil
@@ -58,14 +59,24 @@ def now_ms() -> float:
     return round(time.time() * 1000, 1)
 
 
+def _split(task_id: str) -> bool:
+    return int(hashlib.sha256(b"holdings:" + task_id.encode()).hexdigest(), 16) % 2 == 1
+
+
+# Whether the stub wallet fakes holdings for a task, by holdings mode. `split` decides by the task id alone, so a
+# retried task keeps its arm. A record's crawler.wallet.fake_holdings is the arm its capture had.
+HOLDINGS = {"empty": lambda task_id: False, "fake": lambda task_id: True, "split": _split}
+
+
 def process(
     db: TaskDB, browser: crawl.Browser, task: Task, paths: Paths, version: str, stop=lambda: False, final=False,
-    capture_options: dict | None = None,
+    holdings: str = "empty",
 ):
-    """Capture one claimed task and settle it. Returns (Capture, record path or None when the task is requeued).
-    `capture_options` are keyword arguments for `crawl.capture`."""
+    """Capture one claimed task and settle it. Returns (Capture, record path or None when the task is requeued)."""
     sources = db.sources(task.url, now_ms())
-    cap = crawl.capture(browser, task, sources=sources, code_version=version, stop=stop, **(capture_options or {}))
+    cap = crawl.capture(
+        browser, task, sources=sources, code_version=version, stop=stop, fake_holdings=HOLDINGS[holdings](task.task_id)
+    )
     state = next_state(MAX_ATTEMPTS if final else task.attempts, cap.outcome)
     record = crawl.write_capture(paths.captures, cap) if state != "queued" else None
     rel = str(record.relative_to(paths.captures)) if record else None
@@ -173,7 +184,7 @@ def poll(db: TaskDB, paths: Paths, source: str, feed: feeds.Feed) -> None:
 
 def serve(
     data: Path, *, phish_feeds: dict[str, feeds.Feed], benign_lists: dict[str, feeds.BenignList], benign_queue=BENIGN_QUEUE,
-    capture_options: dict | None = None,
+    holdings: str = "empty",
 ) -> int:
     paths = Paths(data)
     db = TaskDB(paths.db)
@@ -217,9 +228,7 @@ def serve(
             last_label = task.label
             try:
                 started = time.monotonic()
-                cap, record = process(
-                    db, browser, task, paths, version, stop=stop.is_set, capture_options=capture_options
-                )
+                cap, record = process(db, browser, task, paths, version, stop=stop.is_set, holdings=holdings)
                 log.info(
                     "%s %s/%s %s %.1fs%s", task.task_id, task.label, task.kind, cap.outcome,
                     time.monotonic() - started, "" if record else " (requeued)",
@@ -241,7 +250,7 @@ def serve(
     return 0
 
 
-def once(data: Path, url: str, label: str, capture_options: dict | None = None) -> Path | None:
+def once(data: Path, url: str, label: str, holdings: str = "empty") -> Path | None:
     paths = Paths(data)
     db = TaskDB(paths.db)
     at = now_ms()
@@ -249,7 +258,7 @@ def once(data: Path, url: str, label: str, capture_options: dict | None = None) 
     db.enqueue([task], seen_at=at)
     task = db.claim(task.task_id)
     with crawl.Browser() as browser:
-        _, record = process(db, browser, task, paths, code_version(), final=True, capture_options=capture_options)
+        _, record = process(db, browser, task, paths, code_version(), final=True, holdings=holdings)
     return record
 
 
