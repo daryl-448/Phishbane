@@ -48,8 +48,9 @@ LISTING_SITES = frozenset({
     "oklink.com", "blockscout.com", "etherscan.io", "bscscan.com", "polygonscan.com", "arbiscan.io", "basescan.org",
     "solscan.io", "tronscan.org", "explorer.solana.com", "coinmarketcap.com", "coingecko.com", "dexscreener.com",
     "debank.com", "apkmirror.com", "apkpure.com", "apkpure.net", "apkbog.com", "uptodown.com", "appbrain.com",
-    "play.google.com", "apps.apple.com", "itunes.apple.com", "chromewebstore.google.com", "chrome.google.com",
-    "addons.mozilla.org", "microsoftedge.microsoft.com", "download.it", "memuplay.com",
+    "play.google.com", "apps.apple.com", "itunes.apple.com", "testflight.apple.com", "chromewebstore.google.com",
+    "chrome.google.com", "addons.mozilla.org", "microsoftedge.microsoft.com", "apps.microsoft.com", "apkcombo.com",
+    "aptoide.com", "softonic.com", "download.it", "memuplay.com",
 })
 
 # Bundled suffix snapshot, no network, private suffixes included (as in antiphish/views.py).

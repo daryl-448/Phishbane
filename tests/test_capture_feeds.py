@@ -523,8 +523,13 @@ def test_chainpatrol_skips_extension_stores_and_trackers_by_host_and_keeps_other
         "chromewebstore.google.com/detail/fake-wallet/abc", "chrome.google.com/webstore/detail/fake-wallet/abc",
         "addons.mozilla.org/en-US/firefox/addon/fake-wallet/", "microsoftedge.microsoft.com/addons/detail/fake/abc",
         "itunes.apple.com/us/app/fake-wallet/id1", "explorer.solana.com/address/S", "dexscreener.com/solana/S",
-        "io.dexscreener.com/token/S", "debank.com/profile/0xaa",
+        "io.dexscreener.com/token/S", "debank.com/profile/0xaa", "testflight.apple.com/join/AbCdEf12",
+        "apps.microsoft.com/detail/9nblggh4", "apkcombo.com/fake-wallet/com.fake.wallet/", "wallet.en.aptoide.com/app",
+        "fake-wallet.en.softonic.com/android",
     ]
-    kept = ["sites.google.com/view/claim/home", "docs.google.com/forms/d/e/x/viewform", "solana.com/claim"]
+    kept = [
+        "sites.google.com/view/claim/home", "docs.google.com/forms/d/e/x/viewform", "solana.com/claim",
+        "support.apple.com/claim", "learn.microsoft.com/claim",
+    ]
     saved = json.dumps([{"id": i, "type": "PAGE", "content": c} for i, c in enumerate(listings + kept)])
     assert PHISH_FEEDS["chainpatrol"].parse(saved) == [f"https://{c}" for c in kept]
