@@ -59,10 +59,10 @@ def main() -> None:
     for name in args.models:
         t0 = time.perf_counter()
         if name in STACKED:
-            linear, linear_info = base(STACKED[name])
+            linear, linear_info = base(STACKED[name].base)
             t1 = time.perf_counter()
-            model, info = stack(linear, train, val)
-            info = {"base": STACKED[name], **info, "base_fit_secs": linear_info["fit_secs"]}
+            model, info = stack(linear, train, val, STACKED[name].kit_folds)
+            info = {"base": STACKED[name].base, **info, "base_fit_secs": linear_info["fit_secs"]}
             info["fit_secs"] = round(time.perf_counter() - t1)
         else:
             model, info = base(name)

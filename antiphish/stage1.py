@@ -7,17 +7,19 @@ DOM counts, so it is not a weight vector.
 """
 
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import numpy as np
 import polars as pl
 from scipy import sparse
+from scipy.sparse.csgraph import connected_components
 from sklearn.base import clone
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.feature_extraction.text import HashingVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import roc_auc_score
-from sklearn.model_selection import StratifiedKFold
+from sklearn.model_selection import StratifiedGroupKFold, StratifiedKFold
 from sklearn.pipeline import Pipeline, make_pipeline
 from sklearn.preprocessing import FunctionTransformer, StandardScaler, normalize
 
@@ -27,6 +29,7 @@ C_GRID = (1.0, 3.0, 10.0, 30.0, 100.0)
 SELECT_MAX_FPR = 1e-2
 DOM_PATH_FEATURES = 1 << 20
 STACK_FOLDS = 5
+KIT_COUNTS = ["html_length", "n_links", "n_scripts", "n_inputs", "n_forms"]
 
 URL = ("url", HashingVectorizer(analyzer="char", ngram_range=(3, 5), n_features=1 << 20), "url")
 WORDS = HashingVectorizer(n_features=1 << 20)
@@ -58,7 +61,18 @@ MODELS = {
     ],
 }
 MODELS["url_html_dom"] = [*MODELS["url_html"], ("dom_paths", FunctionTransformer(dom_paths), ["dom_keys", "dom_counts"])]
-STACKED = {"url_html_trees": "url_html", "url_html_dom_trees": "url_html_dom"}  # stacked run: its base in MODELS
+
+
+class Stack(NamedTuple):
+    base: str  # a run in MODELS
+    kit_folds: bool  # the stacking folds keep each kit (kit_groups) whole
+
+
+STACKED = {
+    "url_html_trees": Stack("url_html", kit_folds=False),
+    "url_html_dom_trees": Stack("url_html_dom", kit_folds=False),
+    "url_html_dom_trees_kit": Stack("url_html_dom", kit_folds=True),
+}
 
 
 def fit(name: str, train: pl.DataFrame, val: pl.DataFrame) -> tuple[Pipeline, dict]:
@@ -92,13 +106,30 @@ def _tree_inputs(margin: np.ndarray, rows: pl.DataFrame) -> np.ndarray:
     return np.column_stack([margin, rows.select(NUMERIC).to_numpy()])
 
 
-def stack(base: Pipeline, train: pl.DataFrame, val: pl.DataFrame) -> tuple[Stacked, dict]:
+def kit_groups(rows: pl.DataFrame) -> np.ndarray:
+    """A kit id for each row. Rows that share all KIT_COUNTS or the exact set of DOM path keys are one kit, and kits
+    join transitively. The registered domain is left out, because on train it joins 16% of the rows into one kit."""
+    keys = [rows.select(KIT_COUNTS).hash_rows(), rows["dom_keys"].list.sort().hash()]
+    ids = [k.rank("dense").to_numpy().astype(np.int64) - 1 for k in keys]
+    n, n_counts = rows.height, ids[0].max() + 1
+    nodes = np.concatenate([n + ids[0], n + n_counts + ids[1]])  # row i links to one node per key value
+    size = n + n_counts + ids[1].max() + 1
+    graph = sparse.coo_matrix((np.ones(2 * n), (np.tile(np.arange(n), 2), nodes)), shape=(size, size))
+    return connected_components(graph, directed=False)[1][:n]
+
+
+def stack(base: Pipeline, train: pl.DataFrame, val: pl.DataFrame, kit_folds: bool = False) -> tuple[Stacked, dict]:
     """Fit boosted trees on train's out-of-fold margins and raw NUMERIC values. Each margin comes from a clone of the
     base's regression, same C, refitted on the base's features of the other folds, so the trees learn from margins of
-    rows the regression did not see."""
+    rows the regression did not see. With kit_folds, no kit spans two folds, so a row's margin also comes from a
+    regression that saw none of its kit."""
     x, y = base["features"].transform(train), train["y"].to_numpy()
+    if kit_folds:
+        folds = StratifiedGroupKFold(STACK_FOLDS, shuffle=True, random_state=0).split(x, y, kit_groups(train))
+    else:
+        folds = StratifiedKFold(STACK_FOLDS, shuffle=True, random_state=0).split(x, y)
     margin = np.zeros(train.height)
-    for fold_train, fold_test in StratifiedKFold(STACK_FOLDS, shuffle=True, random_state=0).split(x, y):
+    for fold_train, fold_test in folds:
         margin[fold_test] = clone(base["lr"]).fit(x[fold_train], y[fold_train]).decision_function(x[fold_test])
     trees = HistGradientBoostingClassifier(
         max_iter=400,
@@ -115,4 +146,5 @@ def stack(base: Pipeline, train: pl.DataFrame, val: pl.DataFrame) -> tuple[Stack
         "val_pauc": roc_auc_score(val["y"].to_numpy(), model.decision_function(val), max_fpr=SELECT_MAX_FPR),
         "tree_iters": trees.n_iter_,
         "folds": STACK_FOLDS,
+        "kit_folds": kit_folds,
     }

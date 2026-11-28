@@ -7,7 +7,7 @@ import pytest
 from scipy.sparse.linalg import norm
 from sklearn.metrics import roc_auc_score
 
-from antiphish.stage1 import DOM_PATH_FEATURES, SELECT_MAX_FPR, dom_paths, fit, stack
+from antiphish.stage1 import DOM_PATH_FEATURES, KIT_COUNTS, SELECT_MAX_FPR, dom_paths, fit, kit_groups, stack
 from antiphish.views import NUMERIC
 from train_stage1 import save
 
@@ -70,6 +70,29 @@ def test_url_html_dom_learns_dom_paths_and_its_stack_scores_rows():
     assert info["val_pauc"] == pytest.approx(roc_auc_score(y, scores, max_fpr=SELECT_MAX_FPR))
     assert info["tree_iters"] >= 1
     assert info["folds"] == 5
+
+
+def test_kit_groups_join_rows_that_share_the_counts_or_the_key_set_transitively():
+    counts = [[100, 5, 1, 2, 1], [100, 5, 1, 2, 1], [900, 7, 3, 0, 0], [901, 7, 3, 0, 0], [50, 1, 1, 1, 1]]
+    rows = bags([[1, 2], [3, 4], [4, 3], [1, 2, 9], [4]], [[1, 1], [1, 1], [5, 1], [1, 1, 1], [1]]).with_columns(
+        **{c: pl.Series([r[i] for r in counts], dtype=pl.Int32) for i, c in enumerate(KIT_COUNTS)}
+    )
+    kit = kit_groups(rows).tolist()
+
+    # Rows 0 and 1 share every count; rows 1 and 2 share the key set {3, 4} with other counts. Row 3 shares neither
+    # (its keys add a 9), and row 4's set {4} is a subset of row 1's, not the same set.
+    assert kit[0] == kit[1] == kit[2]
+    assert len({kit[0], kit[3], kit[4]}) == 3
+
+
+def test_a_stack_with_kit_folds_scores_rows_and_says_so():
+    # pages() gives every row the same keys, which would make one kit; give each train row its own key instead.
+    train, val = pages(400, 0, "length"), pages(200, 1, "length")
+    train = train.with_columns(dom_keys=pl.concat_list(pl.int_range(pl.len(), dtype=pl.UInt32), pl.lit(9, pl.UInt32)))
+    model, info = stack(fit("url", train, val)[0], train, val, kit_folds=True)
+
+    assert roc_auc_score(val["y"].to_numpy(), model.decision_function(val)) > 0.99
+    assert info["kit_folds"] is True
 
 
 def test_stacked_trees_use_numeric_values_beside_the_base_margin():
