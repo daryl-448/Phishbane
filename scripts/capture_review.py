@@ -221,10 +221,11 @@ REACH_METHODS = frozenset({
 })
 
 
-def reach_methods(rec: dict) -> list[str]:
-    """The transaction and typed-data methods that the page asked the wallet for, once each. A page can write an event
-    of any shape, so each field is read as optional and the method must be a name."""
-    return sorted({e["method"] for e in rec["events"] if e.get("src") == "page" and e.get("type") == "wallet_request"
+def reach_methods(rec: dict, src: str = "page", event: str = "wallet_request") -> list[str]:
+    """The transaction and typed-data methods that the page asked the wallet for, once each, or with src `stub` and
+    event `stub_call`, those that reached the stub. A page can write an event of any shape, so each field is read as
+    optional and the method must be a name."""
+    return sorted({e["method"] for e in rec["events"] if e.get("src") == src and e.get("type") == event
                    and isinstance(e.get("method"), str) and e["method"] in REACH_METHODS})
 
 
@@ -240,12 +241,13 @@ def holdings(root: Path) -> dict:
     steps, so a drainer that times out during the claim step would otherwise drop out. For phish,
     fake - empty with Newcombe's interval, and the pick: fake when the interval is above zero, empty when it is below,
     and split otherwise. `reaching` lists each phish capture that reaches, by registered domain, so that one kit on
-    many domains shows. `complete` is true once the pull holds a capture that started at or after the window's end, so
-    a pick from a window still running says so."""
+    many domains shows. `stub_reached` counts the captures in which a reaching method reached the stub, including calls
+    the hook missed. It describes an arm and is not part of the rule. `complete` is true once the pull holds a capture
+    that started at or after the window's end, so a pick from a window still running says so."""
     start = first_start(root)
     end = None if start is None else start + PILOT_MS
-    tally = {label: {arm: {"sources": Counter(), "outcomes": Counter(), "reached": 0} for arm in ("empty", "fake")}
-             for label in ("phish", "benign")}
+    tally = {label: {arm: {"sources": Counter(), "outcomes": Counter(), "reached": 0, "stub_reached": 0}
+                     for arm in ("empty", "fake")} for label in ("phish", "benign")}
     reaching = []
     for p in [] if start is None else capture_paths(root, start, end):
         rec = read(p)
@@ -259,12 +261,15 @@ def holdings(root: Path) -> dict:
                 url = rec["task"]["url"]
                 reaching.append({"url": url, "domain": reg_domain(url_host(url)), "arm": arm, "outcome": rec["outcome"],
                                  "methods": methods})
+        if reach_methods(rec, "stub", "stub_call"):
+            c["stub_reached"] += 1
 
     def arm_report(c: dict) -> dict:
         n = c["outcomes"].total()
         return {"captures": n, "sources": dict(sorted(c["sources"].items())), "loaded": c["outcomes"]["loaded"],
                 "outcomes": dict(sorted(c["outcomes"].items())),
-                "reached": c["reached"], "share": c["reached"] / n if n else None, "wilson95": wilson(c["reached"], n)}
+                "reached": c["reached"], "share": c["reached"] / n if n else None, "wilson95": wilson(c["reached"], n),
+                "stub_reached": c["stub_reached"]}
 
     report = {
         "window": None if start is None else {"start": iso(start), "end": iso(end)},

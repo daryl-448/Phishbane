@@ -268,3 +268,36 @@ def test_holdings_count_each_arms_captures_by_source_whatever_their_outcome(tmp_
         ("phish", "fake"): {"chainpatrol": 2, "metamask": 1}, ("phish", "empty"): {"seal_url": 1},
         ("benign", "fake"): {}, ("benign", "empty"): {"defillama": 1},
     }
+
+
+def stub_call(t, method, src="stub", type_="stub_call"):
+    return {"t": t, "src": src, "doc": None, "type": type_, "method": method, "answer": "reject"}
+
+
+def test_holdings_count_the_captures_whose_stub_got_a_reaching_call_apart_from_the_rule(tmp_path):
+    def phish(task_id, fake, methods, stub_events):
+        rec = wallet_record(task_id, "phish", fake, methods)
+        rec["events"] += stub_events
+        write(tmp_path, rec)
+
+    # The hook missed this drain request, so only the stub saw it.
+    phish("missed", False, [], [stub_call(5, "eth_sendTransaction")])
+    phish("both", False, ["eth_signTypedData_v4"], [stub_call(6, "eth_signTypedData_v4"), stub_call(7, "eth_sendTransaction")])
+    # Events a page could write: no source, no type, a method that is not a name, a method that does not reach, and a
+    # stub_call from the page.
+    phish("forged", True, [], [
+        {"t": 1, "type": "stub_call", "method": "eth_sendTransaction"}, {"t": 2, "src": "stub", "method": "eth_sendTransaction"},
+        stub_call(3, ["eth_sendTransaction"]), stub_call(4, None), stub_call(5, "personal_sign"),
+        stub_call(6, "eth_sendTransaction", src="page"),
+    ])
+    benign = wallet_record("benign", "benign", True, [])
+    benign["events"].append(stub_call(1, "solana:signTransaction"))
+    write(tmp_path, benign)
+
+    report = cr.holdings(tmp_path)
+    counts = {(label, arm): (a["captures"], a["reached"], a["stub_reached"])
+              for label, arms in report["arms"].items() for arm, a in arms.items()}
+    assert counts == {("phish", "empty"): (2, 1, 2), ("phish", "fake"): (1, 0, 0),
+                      ("benign", "empty"): (0, 0, 0), ("benign", "fake"): (1, 0, 1)}
+    assert report["phish_fake_minus_empty"]["difference"] == -0.5
+    assert [r["url"] for r in report["reaching"]] == ["https://both.test/"]
