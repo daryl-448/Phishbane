@@ -44,8 +44,11 @@ _LOGIN = re.compile(r"\b(sign ?in|signon|log ?in|logon|accounts?|my ?account)\b"
 _BANK = re.compile(r"bank|sparkasse|volksbank|raiffeisen", re.IGNORECASE)
 
 
-def fetch(url: str, timeout: float = 30, limit: int = 64 << 20) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+def fetch(
+    url: str, timeout: float = 30, limit: int = 64 << 20, data: bytes | None = None, headers: dict[str, str] | None = None
+) -> bytes:
+    """GET the URL, or POST `data` when it is given."""
+    req = urllib.request.Request(url, data=data, headers={"User-Agent": USER_AGENT, **(headers or {})})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read(limit)
 
@@ -130,6 +133,8 @@ class Feed:
     # For a list that only grows, such as CERT Polska's: queue only what the newest snapshot lacks. The first poll
     # queues nothing and saves the list.
     new_only: bool = False
+    # For a feed behind an API: download(fetch) gives the snapshot that `parse` reads. None means a GET of `url`.
+    download: Callable[[Callable[..., bytes]], bytes] | None = None
 
 
 PHISH_FEEDS = {

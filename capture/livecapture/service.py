@@ -163,7 +163,7 @@ class Benign:
 def poll(db: TaskDB, paths: Paths, source: str, feed: feeds.Feed) -> None:
     at = now_ms()
     try:
-        content = feeds.fetch(feed.url)
+        content = feed.download(feeds.fetch) if feed.download else feeds.fetch(feed.url)
         urls = feed.parse(content.decode("utf-8", "replace"))
         if not urls:
             raise ValueError("lists no URL")  # such as an error page served with status 200, which must not be the baseline

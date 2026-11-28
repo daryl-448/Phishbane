@@ -103,6 +103,23 @@ def test_a_feed_body_that_does_not_parse_is_a_failed_poll(tmp_path):
     assert db.summary()["queue"]["total"] == 0 and not (paths.feeds / "bad").exists()
 
 
+def test_a_feed_with_a_download_is_polled_through_it(tmp_path):
+    paths = service.Paths(tmp_path / "data")
+    db = TaskDB(paths.db)
+    gets = []
+
+    def download(get):
+        gets.append(get)
+        return b"https://drainer.test/claim\n"
+
+    # The feed's URL names no file, so a poll that fetched it would fail.
+    feed = service.feeds.Feed((tmp_path / "missing.txt").as_uri(), download=download)
+    service.poll(db, paths, "api", feed)
+    assert gets == [feeds.fetch] and db.summary()["feeds"]["api"]["ok"] is True
+    assert db.claim().url == "https://drainer.test/claim"
+    assert feeds.latest_snapshot(paths.feeds / "api") == b"https://drainer.test/claim\n"
+
+
 def test_a_growing_list_queues_only_its_new_entries(tmp_path):
     body = tmp_path / "domains.txt"
     paths = service.Paths(tmp_path / "data")

@@ -1,11 +1,13 @@
 import gzip
 import json
 import random
+import threading
 from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 from livecapture.feeds import (
-    BENIGN_LISTS, PHISH_FEEDS, Home, by_site, derive, download_coingecko, home_order, links_of, load_homes,
+    BENIGN_LISTS, PHISH_FEEDS, Home, by_site, derive, download_coingecko, fetch, home_order, links_of, load_homes,
     parse_domains, parse_feed, parse_tranco, save_snapshot,
 )
 
@@ -227,3 +229,34 @@ def test_by_site_keeps_one_home_per_registered_domain_not_yet_held():
     homes = [Home("https://app.uniswap.org/"), Home("https://uniswap.org/"), Home("https://lido.fi/"), Home("https://aave.com/")]
     assert by_site(homes, set()) == [Home("https://app.uniswap.org/"), Home("https://lido.fi/"), Home("https://aave.com/")]
     assert by_site(homes, {"lido.fi"}) == [Home("https://app.uniswap.org/"), Home("https://aave.com/")]
+
+
+@pytest.fixture
+def echo_server():
+    """A local server that answers each request with its method, path, headers (names in lower case), and body as JSON."""
+
+    class Echo(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def answer(self):
+            body = self.rfile.read(int(self.headers.get("content-length") or 0)).decode()
+            out = json.dumps({"method": self.command, "path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()}, "body": body})
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(out.encode())
+
+        do_GET = do_POST = answer
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Echo)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+
+
+def test_fetch_gets_or_posts_with_its_user_agent(echo_server):
+    got = json.loads(fetch(f"{echo_server}/feed.txt"))
+    assert (got["method"], got["path"], got["headers"]["user-agent"]) == ("GET", "/feed.txt", "livecapture/0.1")
+    posted = json.loads(fetch(f"{echo_server}/api", data=b'{"a": 1}', headers={"X-API-KEY": "fake-key"}))
+    assert (posted["method"], posted["body"], posted["headers"]["x-api-key"]) == ("POST", '{"a": 1}', "fake-key")
+    assert posted["headers"]["user-agent"] == "livecapture/0.1"
