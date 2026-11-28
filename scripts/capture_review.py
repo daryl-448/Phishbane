@@ -69,6 +69,16 @@ def day(ms: float) -> str:
     return datetime.fromtimestamp(ms / 1000, UTC).strftime("%Y-%m-%d")
 
 
+def iso(ms: float) -> str:
+    return datetime.fromtimestamp(ms / 1000, UTC).isoformat()
+
+
+def first_start(root: Path) -> float | None:
+    """When the first capture under root started. Folders are UTC start dates, so only the first one is read."""
+    paths = capture_paths(root)
+    return min(read(p)["started_at"] for p in paths if p.parent == paths[0].parent) if paths else None
+
+
 def summary(root: Path, since: float = 0.0, until: float = math.inf) -> dict:
     rows = [light(read(p)) for p in capture_paths(root, since, until)]
     if not rows:
@@ -213,13 +223,18 @@ def reaches(rec: dict) -> bool:
     return any(e["src"] == "page" and e["type"] == "wallet_request" and e.get("method") in REACH_METHODS for e in rec["events"])
 
 
+PILOT_MS = 24 * 3_600_000
+
+
 def holdings(root: Path) -> dict:
-    """The C5 pilot's rule for the holdings mode, fixed before the pilot. Per label and arm, the arm being the record's
-    crawler.wallet.fake_holdings: captures, loaded captures, and loaded captures that reach a transaction or typed-data
-    request, with the share that reach and its Wilson interval. For phish, fake - empty with Newcombe's interval, and
-    the pick: fake when the interval is above zero, empty when it is below, and split otherwise."""
+    """The C5 pilot's rule for the holdings mode, fixed before the pilot, over the captures that started in the 24 h
+    from the first capture. Per label and arm, the arm being the record's crawler.wallet.fake_holdings: captures,
+    loaded captures, and loaded captures that reach a transaction or typed-data request, with the share that reach and
+    its Wilson interval. For phish, fake - empty with Newcombe's interval, and the pick: fake when the interval is
+    above zero, empty when it is below, and split otherwise."""
+    start = first_start(root)
     tally = {label: {arm: Counter() for arm in ("empty", "fake")} for label in ("phish", "benign")}
-    for p in capture_paths(root):
+    for p in [] if start is None else capture_paths(root, start, start + PILOT_MS):
         rec = read(p)
         c = tally[rec["task"]["label"]]["fake" if rec["crawler"]["wallet"]["fake_holdings"] else "empty"]
         c["captures"] += 1
@@ -227,6 +242,7 @@ def holdings(root: Path) -> dict:
             c["loaded"] += 1
             c["reached"] += reaches(rec)
     report = {
+        "window": None if start is None else {"start": iso(start), "end": iso(start + PILOT_MS)},
         "arms": {label: {arm: {"captures": c["captures"], "loaded": c["loaded"], "reached": c["reached"],
                                "share": c["reached"] / c["loaded"] if c["loaded"] else None,
                                "wilson95": wilson(c["reached"], c["loaded"])}

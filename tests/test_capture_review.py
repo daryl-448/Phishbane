@@ -36,7 +36,8 @@ def crawler(t, type_, **kw):
 
 
 def write(root, rec):
-    day = root / "captures" / "2026-11-21"
+    """Under the capture's UTC start date, as the crawler files it."""
+    day = root / "captures" / cr.day(rec["started_at"])
     day.mkdir(parents=True, exist_ok=True)
     (day / f"{rec['task']['task_id']}.json.gz").write_bytes(gzip.compress(json.dumps(rec).encode()))
 
@@ -116,10 +117,10 @@ def test_until_drops_captures_that_started_at_or_after_it_on_any_day(tmp_path):
     assert len(cr.capture_paths(tmp_path, since=noon)) == 3
 
 
-def wallet_record(task_id, label, fake_holdings, methods, outcome="loaded"):
+def wallet_record(task_id, label, fake_holdings, methods, outcome="loaded", started=1_000_000.0):
     """A protocol version 2 capture whose page made one wallet_request per method."""
     events = [page(i + 1, "wallet_request", surface="window.ethereum", method=m) for i, m in enumerate(methods)]
-    rec = record(task_id, label, events) | {"schema": 2, "outcome": outcome}
+    rec = record(task_id, label, events, started=started) | {"schema": 2, "outcome": outcome}
     rec["crawler"] = {"wallet": {"evm": "0x00000000000000000000000000000000000000aa", "solana": "S", "fake_holdings": fake_holdings}}
     return rec
 
@@ -179,3 +180,19 @@ def test_holdings_keep_splitting_while_an_arm_has_no_loaded_phish(tmp_path):
     report = cr.holdings(tmp_path)
     assert report["phish_fake_minus_empty"] is None and report["pick"] == "split"
     assert report["arms"]["phish"]["empty"]["share"] is None
+
+
+def test_holdings_keeps_the_24_hours_from_the_first_capture(tmp_path):
+    start, hour = cr.epoch_ms("2026-11-29T10:00:00Z"), 3_600_000
+    # a-later sorts first in the first day's folder but started an hour after b-first.
+    for task_id, started in [("b-first", start), ("a-later", start + hour), ("edge", start + 24 * hour - 1),
+                             ("after", start + 24 * hour), ("next-day", start + 30 * hour)]:
+        write(tmp_path, wallet_record(task_id, "phish", False, [], started=started))
+    report = cr.holdings(tmp_path)
+    assert report["window"] == {"start": "2026-11-29T10:00:00+00:00", "end": "2026-11-30T10:00:00+00:00"}
+    assert report["arms"]["phish"]["empty"]["captures"] == 3
+
+
+def test_holdings_of_an_empty_pull_has_no_window(tmp_path):
+    report = cr.holdings(tmp_path)
+    assert report["window"] is None and report["pick"] == "split"
