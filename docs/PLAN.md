@@ -182,41 +182,67 @@ The crawler has run on the droplet since 2026-11-21 05:10 UTC. The feeds and the
 
 ### Protocol (frozen 2026-11-28, before any capture was scored)
 
-**Splits.** Captures split by the start time of the capture, in UTC. A benign task goes to the split of its homepage's capture, so the pages of one site share a split.
+The first version (6963b68) was reviewed by Sol and Neon before any capture was scored, and this version replaces it. The main change came from Neon's probe of day-one captures. A model on 8 load-time fields alone (HTTP status, the not-found path that the crawler generates, and redirects to Tranco sites) flagged 33% of feed phish at FPR 1e-3, and every page it flagged was an error page. So feed labels cannot train or score U5 as they come.
+
+**Splits.** Each window is half-open, from its start time up to but not including its end, in UTC.
 
 | Split | Captures that start | Use |
 | --- | --- | --- |
-| `train` | from 2026-11-21 08:41:29 to 2026-11-26 08:41:29 | Fit the capture models |
-| `val` | from 2026-11-26 08:41:29 to 2026-11-28 08:41:29 | Pick features, models, and thresholds |
-| `test` | from 2026-11-28 08:41:29 to 2026-12-02 08:41:29 | Score once, for the gate |
+| `train` | 2026-11-21 08:41:29 to 2026-11-26 08:41:29 | Fit the capture models |
+| `val` | 2026-11-26 08:41:29 to 2026-11-28 08:41:29 | Pick features, models, and thresholds |
+| `test` | 2026-11-28 08:41:29 to 2026-12-05 08:41:29 | Score once, for the gate |
 
-The test captures did not exist when this protocol was written. The droplet runs U4's crawler unchanged until 2026-12-02 08:41:29. If a deploy changes the capture steps, the claim order, or the feeds before then, `test` ends at that deploy. Captures from before 08:41:29 on 2026-11-21 are not used.
+The test captures did not exist when this protocol was written. Nothing deploys to the U4 droplet before the test window ends. If a deploy changes the capture steps, the claim order, or the feeds before then, `test` ends at that deploy. A benign site group (below) goes to the split of its earliest homepage capture. A capture that starts after its split's window ends is dropped. After the window ends, `ctl.sh pull` copies the captures, and a manifest of the test task ids with the SHA-256 of each record is committed before any test capture is scored.
 
-**Population.** Only captures with outcome `loaded` and a `loaded` snapshot are scored, in both classes. A page that did not load gives the extension nothing to judge, and U4 found that outcomes differ by class. The report gives the outcome mix per class and split.
+**Groups.** A benign site group joins a homepage with its tasks, and joins any two homepages whose `loaded` pages share a registered domain (`google.bi` and `google.pn` both load `google.com`). A phish kit group joins phish captures that share the registered domain of the task URL, or whose `loaded` pages are near-duplicates by C2's rule (cosine of DOM path n-gram vectors at least 0.90). Groups are computed over all splits at once.
 
-**Labels.** A benign label is a page on a Tranco top-100,000 site. A phish label is a feed's claim. The test report scores every phish capture by its feed label. It also scores a seeded sample of 300 test phish captures, which a hand check labels `live`, `not`, or `unsure` from the screenshots and text. `live` means the page asks for a credential, a payment, or a wallet secret, or it shows a scam such as a fake investment or a fake shop. Every test benign page flagged at FPR 1e-3 by the event model or by `stage1-at-load` is also hand checked, and the report counts the benign pages that are phish or scams.
+**Population.** A capture is in the population when its `loaded` snapshot holds HTML and the page passes a frozen, model-free filter. The same filter applies to both classes.
 
-**The cutoff.** "Before the first credential keystroke" means before the earliest of the first crawler `type` event and the first page `input` event. A capture without either is judged on its whole record. A decision point is a snapshot before the cutoff: `loaded`, then `credential` and `focus` when the crawler took them. The `typed` snapshot is after the cutoff. A capture is flagged when the risk at any of its decision points reaches the threshold.
+1. The last main-frame response before the `loaded` snapshot has a 2xx status.
+2. The `loaded` page stays on the task's registered domain, or lands on a domain outside the Tranco top 100,000. A phish kit that sends the crawler to `google.com` shows no phish page, and a benign homepage that lands on another Tranco site repeats that site.
+3. The `loaded` HTML holds at least 500 characters, and its title and text match none of a frozen list of block and error pages, such as a Cloudflare challenge or a "Suspected Phishing" interstitial. `antiphish/` holds the list, and it is committed before any capture is scored.
 
-**Inputs a model may use.** At a decision point, a model may read the snapshot's HTML and URL, page events, navigations, requests, and main-frame responses up to that point. It may not read the outcome, the `end` event, crawler timings, the task's kind, source, or rank, or anything after the point.
+Benign `notfound` tasks are not in the population. Their path is generated by the crawler, and they are a third of the benign captures, so they would dilute the FPR. They are scored as their own slice at the population's thresholds. The report counts every capture that the filter drops, by class, kind, feed, and rule.
 
-**The three scored models.**
+**Labels.** Models train on the population's feed labels. The primary test number uses hand labels instead. A seeded sample of 400 test phish from the population, and 50 test phish that the filter dropped, are labelled before any model scores test. The labeller sees the screenshots and the page text, and does not see the feed, the scores, or the filter. Each page gets one label.
+
+- `credential`: the page asks for a password, a one-time code, a payment card, or a wallet secret, on load or after the click.
+- `scam`: a scam that asks for none of these, such as a fake shop or a fake investment.
+- `not`: no phish or scam, such as a parked domain or an unrelated site.
+- `unsure`.
+
+The primary population is the sampled `credential` pages. `unsure` pages are left out, and the report gives the TPR with them counted as `credential` and as `not`. The 50 dropped pages estimate how many live phish the filter removes. Benign test pages flagged at FPR 1e-3 by any of the four models are hand checked the same way, blind to the model, and so is a seeded sample of 200 benign test pages from the population. The report gives the share of phish, scam, adult, and gambling pages in each.
+
+**Decision points.** Each capture has two. `loaded` uses the `loaded` snapshot's HTML and every event that arrived before that snapshot's crawler `snapshot` event. `last` uses the latest snapshot taken before the cutoff and every event that arrived before the cutoff. The cutoff is the crawler's first `type` event, which the crawler logs before its first keystroke. A capture without one has its cutoff at the crawler's `end` event. "Arrived before" means earlier in the record's `events` list, because page events reach the crawler late and out of time order. A capture is flagged when its risk at either point is above the threshold. Replay assumes that the extension computes risk at no cost in time.
+
+**Inputs a model may use.** The snapshot's HTML and URL through the stage-1 score, the brand features of that HTML, and event features from page events, requests, and navigations that arrived before the point. A model may not read:
+
+- the outcome, the record's `response` field, any HTTP status, or a request's `status` (the crawler fills these in after the fact),
+- any crawler event, or page `focus` and `input` events (the crawler's click and typing cause them),
+- absolute times (phish arrive in feed bursts by hour); only offsets from the capture's first `doc_start`,
+- URL text beyond registered domains, outside the stage-1 score,
+- the task's kind, source, rank, or which snapshot `last` used.
+
+**The four scored models.**
 
 | Name | What it scores | Fitted on |
 | --- | --- | --- |
-| `stage1-at-load` | The stage-1 run's score on the `loaded` snapshot | PhreshPhish train, unchanged |
-| `static-at-load` | A model on the stage-1 score and the brand features of the `loaded` snapshot | Capture `train` |
-| `event` | A model on the same inputs at every decision point, plus event features | Capture `train` |
+| `stage1-at-load` | The stage-1 run's score at `loaded` | PhreshPhish train, unchanged |
+| `static-at-load` | The stage-1 score and the brand features at `loaded` | Capture `train` |
+| `static-timeline` | The stage-1 score and the brand features at `loaded` and at `last` | Capture `train` |
+| `event` | The inputs of `static-timeline` plus event features, at `loaded` and at `last` | Capture `train` |
 
-`event` minus `stage1-at-load` is what the extension adds over the stage 1 it ships. `event` minus `static-at-load` is what the events add when both models see the same capture labels. If the first difference is large and the second is near zero, the gain comes from fitting on captures, not from events, and the report says so.
+`event` minus `static-timeline` is what event features add. `static-timeline` minus `static-at-load` is what scoring the later snapshot adds. `event` minus `stage1-at-load` is what the whole replay adds over the stage 1 that ships. If `event` beats `stage1-at-load` and the other two differences are near zero, the gain comes from fitting on captures, and the report says so. The three capture models get the same model families to choose from and the same selection rule.
 
-**Choices made on `val` only.** Which stage-1 run feeds the models: `url_html`, `url_html_dom_trees`, or `url_html_dom_trees_kit`, picked by capture `val` ROC AUC up to FPR 1e-2, the rule stage 1 uses. Which feature blocks `static-at-load` and `event` keep, and whether each is a logistic model or boosted trees, by the same rule. The thresholds at FPR 1e-3 and 1e-2 on `val` benign pages. Any choice made after the first test read is listed as such.
+**Choices made on `val` only.** Which stage-1 run gives the stage-1 score: `url_html`, `url_html_dom_trees`, or `url_html_dom_trees_kit`. Which feature blocks each capture model keeps, and whether each is a logistic model or boosted trees. The thresholds at FPR 1e-3 and 1e-2. The rule is the one stage 1 uses: ROC AUC up to FPR 1e-2 on `val`, with a capture's score being its larger risk over its two points. Any choice made after the first test read is listed as exploratory.
 
-**Metrics.** For each model, at test FPR 1e-3 and 1e-2, the share of phish flagged before the cutoff. A fixed test FPR sets each model's threshold on the test benign pages. At the `val` thresholds, the report gives the test FPR and TPR. Each difference between two models is paired. Its 95% interval comes from a bootstrap that resamples benign sites (a homepage and its tasks) and phish registered domains.
+**Metrics.** The primary number is the share of hand-labelled `credential` phish flagged before the cutoff, at test FPR 1e-3 and 1e-2 over the population's benign pages. This is the U4 benign mix of homepages, deep links, and sign-in pages, not a measured everyday-browsing rate. A threshold flags a capture whose risk is strictly above it, and at most the stated fraction of benign captures is above it, as in `scripts/evaluate.py`. The report gives the achieved FPR next to each target. A difference between two models is paired. Its 95% interval comes from a bootstrap that resamples benign site groups and phish kit groups, and that recomputes each model's threshold in each replicate. A fixed test FPR measures how well a model ranks pages after the fact. The report also gives each model's test FPR and TPR at its `val` thresholds, held fixed, which is what a shipped threshold would do. The same numbers are given on all population phish by feed label.
 
-**Slices.** By feed (`openphish`, `phishunt`, `certpl`). By benign kind (`home`, `deep`, `login`, `notfound`). Adult and gambling sites, by the hand check of flagged pages. Phish with and without a credential field before the cutoff. Test phish whose registered domain never appears among `train` phish. Pages under 11,000 characters in each class, because `html_length` rests on a gap in PhreshPhish's benign set (U3).
+**Slices.** By feed, from the task's `source`. Benign `notfound` pages. Phish with and without a visible `credential_field` event before the cutoff. Test phish whose kit group holds no `train` or `val` phish, which is the "previously unseen" part of the question. Test phish whose `loaded` page shares an exact kit key (`kit_groups` in `antiphish/stage1.py`) with a PhreshPhish train page. `loaded` pages under 11,000 characters in each class, because `html_length` rests on a gap in PhreshPhish's benign set (U3).
 
-**What the test can resolve.** About 5,500 benign captures a day give about 22,000 in four days, from about 5,500 sites. About 19 of them sit above a threshold at FPR 1e-3. FPR 1e-4 cannot be resolved. The hand-checked 300 phish give a TPR interval of about plus or minus 8 points if half of them are live.
+**What the test can resolve.** About 5,500 benign captures a day, less a third for `notfound`, less the outcome and filter losses, give about 20,000 benign pages in seven days. About 20 of them sit above a threshold at FPR 1e-3, and they may come from fewer site groups. The report gives the number of benign pages and site groups above each threshold. FPR 1e-4 cannot be resolved. If about 60% of the 400 sampled pages are `credential`, one model's TPR has an interval of about plus or minus 6 points. A paired difference is wider when the two models disagree on many pages, and the bootstrap gives its width.
+
+**Known limits.** Page events can be forged by the page, in replay and in the extension. Replay judges the crawler's fixed actions, not a user's. A user can type sooner than the crawler, and the crawler waits 1 s after its click before the `focus` snapshot. The stage-1 score reads URL text, so it can tell the generated not-found paths apart, which is one more reason they are only a slice.
 
 ## U6. Extension
 
@@ -231,7 +257,7 @@ These units answer the second research question in [DESIGN.md](DESIGN.md). C1 an
 
 Three rules hold for every C unit.
 
-- **U4 runs undisturbed.** No C unit deploys to the U4 droplet, restarts its service, or changes its feeds while the U4 week runs. C4 edits `capture/instrument.js` and `capture/livecapture/`, which `capture/deploy/ctl.sh deploy` copies to the droplet. So C4 stays on its own branch until U4's gate closes, on 2026-11-28 at 08:41 UTC at the earliest. After that, nothing deploys to the U4 droplet before 2026-12-02 08:41:29 UTC, when U5's test window ends (U5, Protocol).
+- **U4 runs undisturbed.** No C unit deploys to the U4 droplet, restarts its service, or changes its feeds while the U4 week runs. C4 edits `capture/instrument.js` and `capture/livecapture/`, which `capture/deploy/ctl.sh deploy` copies to the droplet. So C4 stays on its own branch until U4's gate closes, on 2026-11-28 at 08:41 UTC at the earliest. After that, nothing deploys to the U4 droplet before 2026-12-05 08:41:29 UTC, when U5's test window ends (U5, Protocol).
 - **U5 is unchanged.** C6 reuses U5's replay code once it exists and adds no work to U5.
 - **Test discipline holds.** Each unit commits its "Verified when" gate before it scores a test set, and the plan lists every read of test scores.
 
@@ -354,7 +380,7 @@ Three rules hold for every C unit.
 - **Which operating point defines stage 1 (deferred to U5).** `url_html_dom_trees` wins at test FPRs of 1e-3 and 1e-2. At 1e-4 and in AP at 0.05% the test cannot separate it from `url_html`, and its point estimates are lower. If the extension blocks on stage 1 alone at 1e-4, `url_html` is the safer stage 1. If stage 1 mostly decides which pages reach stage 2, the pick is better. Nothing before U5 depends on the choice. `scripts/train_stage1.py` writes both runs, and U5 can read both scores. U4's benign captures can help decide it. They include the small pages that PhreshPhish lacks. Because phish and benign tasks take turns, a week gives at least about 35,000 benign pages, which is a guess from the first day's rate. That is fewer than PhreshPhish's 90,262, and the pages come in groups of up to 4 per site. In the extension the threshold is a setting. The stage-1 model can be a build-time switch, at the cost of a second weight file whose size is not measured.
 - **Whether to join APWG eCrime eXchange.** U4 uses three free sources: the OpenPhish community feed, phishunt.io, and CERT Polska's warning list. About half of phishunt's URLs are not phish pages, and most of CERT Polska's target Polish brands. PhishTrace used eCX, which needs membership.
 - **How to measure everyday-browsing FPR.** PhreshPhish benign pages are a proxy. A local, opt-in replay of real browsing history would measure it directly, but that data must never leave the machine.
-- **Where protocol version 2 runs (C5).** Option (a) is a second droplet of the same size, started when U4's gate closes. U4 then keeps collecting with protocol version 1 for U5. The two crawlers share no host, task table, or pull folder once C5 gives its host its own folder. Option (b) waits to run C5 on the U4 droplet until U5 needs no more protocol version 1 captures, on 2026-12-02 08:41:29 UTC at the earliest. That delays C5 and changes nothing in U5. Moving the U4 droplet to protocol version 2 earlier would end the collection U5 reads, so it is not an option. I recommend (a). A droplet costs money, so the choice is the operator's.
+- **Where protocol version 2 runs (C5).** Option (a) is a second droplet of the same size, started when U4's gate closes. U4 then keeps collecting with protocol version 1 for U5. The two crawlers share no host, task table, or pull folder once C5 gives its host its own folder. Option (b) waits to run C5 on the U4 droplet until U5 needs no more protocol version 1 captures, on 2026-12-05 08:41:29 UTC at the earliest. That delays C5 and changes nothing in U5. Moving the U4 droplet to protocol version 2 earlier would end the collection U5 reads, so it is not an option. I recommend (a). A droplet costs money, so the choice is the operator's.
 - **Whether to ask authors for unreleased data.** TxPhishScope (CCS 2023) shared its drainer-site screenshots and files on OneDrive, but the shared folder was empty on 2026-11-27, and those would be the only public drainer pages. The drainer-as-a-service study (IMC 2025) holds 867 drainer-kit fingerprints and 32,819 drainer sites that it did not release. Double and Nothing (NDSS 2023) collected HTML and screenshots but released only URLs. CtPhishCapture (NDSS 2026) released nothing. Writing to the authors is a message outside this project.
 - **Which gated sources to sign up for.** ChainPatrol gives dated scam and allowed URLs behind an API key. The Reown wallet and dapp explorer needs a free project id. Both would improve labels and the legitimate crypto list in C5.
 - **What the extension may ship.** ScamSniffer's list is GPL-3.0, and DefiLlama's terms forbid republishing its data. SEAL's lists carry no license. Offline training and evaluation can use them. A list built from them and shipped inside the extension needs the operator's call before U6.
