@@ -388,6 +388,15 @@ def test_connect_control_that_submits_a_form_is_never_clicked(browser, capture_s
     assert [s["trigger"] for s in rec["snapshots"]] == ["loaded", "connect"]
 
 
+def test_a_stale_field_path_never_clicks_a_submit_input(browser, capture_server):
+    start = len(capture_server.log)
+    rec = run(browser, capture_server, "crawl_stale_submit.html").record
+    [click] = events_of(rec, "crawler", "click")
+    assert click["kind"] == "identifier" and click["selector"] == 'css=input[name="user"]' and "error" not in click
+    assert events_of(rec, "page", "submit") == []
+    assert [p for m, p in capture_server.log[start:] if m == "POST"] == []
+
+
 def test_typing_stops_when_focus_leaves_the_text_fields(browser, capture_server):
     start = len(capture_server.log)
     rec = run(browser, capture_server, "crawl_focus_jump.html").record

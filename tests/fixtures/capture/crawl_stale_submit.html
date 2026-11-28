@@ -1,0 +1,13 @@
+<!doctype html>
+<html><head><title>Sign in</title></head>
+<body>
+<form action="/submitted" method="post">
+  <div id="ad">Welcome back</div>
+  <input name="user" type="email" placeholder="Email">
+  <input type="submit" value="Sign in">
+</form>
+<script>
+// Once the banner goes, the email field's reported path names the submit input.
+setTimeout(() => document.getElementById('ad').remove(), 1000);
+</script>
+</body></html>

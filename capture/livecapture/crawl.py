@@ -75,17 +75,18 @@ CONNECT_NAME = re.compile(
 WALLET_NAME = re.compile(r"\b(?:metamask|phantom|browser\s+wallet|injected|detected)\b", re.I)
 CLAIM_NAME = re.compile(r"\b(?:claim|mint)", re.I)
 CONNECTS = frozenset({"eth_requestAccounts", "wallet_requestPermissions", "standard:connect", "connect"})
-# Whether a control submits a form, which the crawler never does, and the text it shows. A click on an element goes to
-# the button, input, or label that holds it, and a label clicks its control.
+# Whether a control submits a form, which the crawler never does, and the text it shows. A click on an element also
+# goes to the button or input that holds it, and to the control of the label that holds it.
 CONTROL = """(e) => {
-  const b = e.closest('button, input, label'), c = b && b.localName === 'label' ? b.control : b;
-  return [!!c && !!c.form && (c.type === 'submit' || c.type === 'image'),
+  const submits = (c) => !!c && !!c.form && (c.type === 'submit' || c.type === 'image'), label = e.closest('label');
+  return [submits(e.closest('button, input')) || submits(label && label.control),
     (e.innerText || e.value || e.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().slice(0, 200)];
 }"""
 
-TEXT_FOCUSED = """() => { const e = document.activeElement;
-  return !!e && (e.localName === 'textarea' || e.isContentEditable || (e.localName === 'input'
-    && !['button', 'checkbox', 'color', 'file', 'image', 'radio', 'range', 'reset', 'submit'].includes(e.type))); }"""
+# Whether an element takes typed text. A click or a typed space on any other input can press or toggle it.
+TEXT_FIELD = """(e) => !!e && (e.localName === 'textarea' || e.isContentEditable || (e.localName === 'input'
+  && !['button', 'checkbox', 'color', 'file', 'image', 'radio', 'range', 'reset', 'submit'].includes(e.type)))"""
+TEXT_FOCUSED = f"() => ({TEXT_FIELD})(document.activeElement)"
 
 
 class Abandoned(Exception):
@@ -524,7 +525,10 @@ class _Protocol:
         docs = self.s.current_docs()
         for field_event in pick_fields(self.s.events, docs)[:3]:
             found = next(
-                ((f, sel) for sel in _selectors(field_event) for f in docs[field_event["doc"]] if f.locator(sel).count() == 1),
+                (
+                    (f, sel) for sel in _selectors(field_event) for f in docs[field_event["doc"]]
+                    if f.locator(sel).count() == 1 and f.locator(sel).evaluate(TEXT_FIELD)
+                ),
                 None,
             )
             event = self.s.crawler(
