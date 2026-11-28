@@ -45,7 +45,7 @@ from u5_fit import POPULATION, TRANCO
 
 ROOT = Path(__file__).resolve().parent.parent
 # name, y, in the population, default size. The draw takes them in this order.
-SAMPLES = (("phish_population", 1, True, 400), ("phish_dropped", 1, False, 50), ("benign_population", 0, True, 200))
+SAMPLES = (("phish_population", 1, True, 800), ("phish_dropped", 1, False, 50), ("benign_population", 0, True, 200))
 FLAGGED = "benign_flagged"
 TEXT_CHARS = 1500
 REDACTED = "[redacted]"
