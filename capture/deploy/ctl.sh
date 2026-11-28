@@ -76,7 +76,7 @@ logs)
 	;;
 once)
 	label=${3:-benign}
-	[[ $label == phish || $label == benign ]] || usage
+	[[ -n ${2:-} && ($label == phish || $label == benign) ]] || usage
 	ssh "$HOST" "install -d -o capture -g capture /var/lib/livecapture/smoke && $PY once $(printf %q "$2") --data /var/lib/livecapture/smoke --label $label"
 	;;
 pull)

@@ -170,6 +170,7 @@ def test_a_target_variable_from_the_operators_shell_does_not_reach_a_target_that
     ["u5", "pull"], ["pull"], [], ["../deploy/u4", "pull"], ["u4", "restart"],
     ["c5-pilot", "logs", "10; reboot"], ["c5-pilot", "logs", "-5"],
     ["c5-pilot", "once", "https://a.test/", "phish;reboot"], ["c5-pilot", "once", "https://a.test/", "Phish"],
+    ["c5-pilot", "once"], ["c5-pilot", "once", ""],
 ])
 def test_an_unknown_target_command_or_argument_prints_the_usage(ctl, args):
     out, calls = ctl.run(*args)
