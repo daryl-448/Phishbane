@@ -11,6 +11,7 @@ runs/*/*
 !runs/crypto_zs/*.tsv
 !runs/crypto_c3/report.md
 !runs/crypto_c3/*.tsv
+!runs/crypto_c5/*.json
 !runs/*/select.json
 !runs/*/errors.md
 !runs/*/labels-*.tsv
