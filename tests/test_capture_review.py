@@ -447,17 +447,18 @@ def test_funnel_counts_the_captures_at_each_wallet_step_per_label_and_arm_in_hol
             title="Access denied " + "x" * 60, status=403)
     capture("dead", "phish", False, [], outcome="nav_error")
     capture("shop", "benign", False, [
-        click(1, "connect"), page(2, "wallet_request", method="eth_accounts"), click(3, "claim") | {"error": TIMEOUT},
+        click(1, "connect"), click(2, "wallet") | {"error": TIMEOUT}, page(3, "wallet_request", method="eth_accounts"),
+        click(4, "claim") | {"error": TIMEOUT},
     ])
     capture("news", "benign", True, [probe(1)])
     capture("after", "phish", True, [probe(1)], started=1_000_000.0 + cr.PILOT_MS)
 
     report = cr.funnel(tmp_path)
-    steps = ("captures", "probed", "connect_click", "connect_click_failed", "wallet_request", "connected", "claim_click",
-             "claim_click_failed", "reached")
+    steps = ("captures", "probed", "connect_click", "connect_click_failed", "wallet_choice_click", "wallet_choice_click_failed",
+             "wallet_request", "connected", "claim_click", "claim_click_failed", "reached")
     assert {(label, arm): tuple(a[s] for s in steps) for label, arms in report["arms"].items() for arm, a in arms.items()} == {
-        ("phish", "fake"): (2, 2, 2, 1, 2, 1, 1, 0, 1), ("phish", "empty"): (2, 0, 0, 0, 1, 1, 0, 0, 0),
-        ("benign", "fake"): (1, 1, 0, 0, 0, 0, 0, 0, 0), ("benign", "empty"): (1, 0, 1, 0, 1, 0, 1, 1, 0),
+        ("phish", "fake"): (2, 2, 2, 1, 1, 0, 2, 1, 1, 0, 1), ("phish", "empty"): (2, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0),
+        ("benign", "fake"): (1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0), ("benign", "empty"): (1, 0, 1, 0, 1, 1, 1, 0, 1, 1, 0),
     }
     assert report["arms"]["phish"]["empty"]["outcomes"] == {"loaded": 1, "nav_error": 1}
     assert report["complete"] is True
@@ -479,7 +480,7 @@ def test_funnel_counts_a_capture_whose_fields_are_missing_and_skips_malformed_ev
     report = cr.funnel(tmp_path)
     assert report["arms"]["phish"]["fake"] == {
         "captures": 1, "outcomes": {"timeout": 1}, "probed": 0, "connect_click": 0, "connect_click_failed": 0,
-        "wallet_request": 0, "connected": 0, "claim_click": 0, "claim_click_failed": 0, "reached": 0,
+        "wallet_choice_click": 0, "wallet_choice_click_failed": 0, "wallet_request": 0, "connected": 0, "claim_click": 0, "claim_click_failed": 0, "reached": 0,
     }
     assert report["phish_pages"] == {"titles": [[None, "", 1]], "final_sites": [["kit.xyz", 1]]}
 

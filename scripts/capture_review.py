@@ -368,6 +368,8 @@ FUNNEL_STEPS = {
     "probed": lambda e: e.get("src") == "page" and e.get("type") == "wallet_probe",
     "connect_click": wallet_click("connect"),
     "connect_click_failed": wallet_click("connect", failed=True),
+    "wallet_choice_click": wallet_click("wallet"),
+    "wallet_choice_click_failed": wallet_click("wallet", failed=True),
     "wallet_request": lambda e: e.get("src") == "page" and e.get("type") == "wallet_request"
                                 and method_name(e) is not None,
     "connected": lambda e: e.get("src") == "stub" and e.get("type") == "stub_call" and e.get("answer") == "result"
