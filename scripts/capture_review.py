@@ -14,7 +14,7 @@ reports each column, with a Wilson interval for the share of phish that show a l
 2026-11-21T08:41:29Z to 2026-11-28T08:41:29Z (docs/PLAN.md, U4). `holdings` applies the C5 pilot's rule for the stub
 wallet's holdings mode to a pull folder (docs/PLAN.md, C5). `funnel` counts, per label and arm over the same window,
 the captures that reach each step from a wallet probe to a reaching request, and lists the phish pages' leading
-titles and final sites. It describes the pull and decides nothing.
+titles and response sites. It describes the pull and decides nothing.
 """
 
 import argparse
@@ -357,6 +357,7 @@ def holdings(root: Path) -> dict:
 
 CONNECTS = frozenset({"eth_requestAccounts", "wallet_requestPermissions", "standard:connect", "connect"})
 
+
 def wallet_click(step: str, failed: bool = False):
     """Whether an event is the crawler's click of a wallet step, or with failed, a click that Playwright reported as
     failed, such as one that timed out because a dialog covered the control."""
@@ -383,10 +384,10 @@ def funnel(root: Path) -> dict:
     """How far the captures in holdings' window went toward a wallet request, per label and arm: the captures, their
     outcomes, the captures with an event of each step of FUNNEL_STEPS, and those that reach a transaction or
     typed-data request, as holdings counts them. A capture counts at every step it shows, so a page that asks the
-    wallet with no click counts at the request and not at the click. A click step counts each click the crawler tried,
-    and its `_failed` step counts those that Playwright reported as failed. `phish_pages` covers the phish captures that did
-    not end in nav_error: the 15 commonest pairs of response status and the title of the first snapshot, cut to 60
-    characters, and the 15 commonest registered domains of the final URL, the response's or else the task's."""
+    wallet with no click counts at the request and not at the click. A click step counts the captures with that click,
+    and its `_failed` step those with a click that Playwright reported as failed. `phish_pages` covers the phish captures
+    that did not end in nav_error: the 15 commonest pairs of response status and the title of the first snapshot, cut to
+    60 characters, and the 15 commonest registered domains of the response's URL, or else the task's."""
     window, complete, paths = pilot_window(root)
     tally = {label: {arm: {"captures": 0, "outcomes": Counter(), **dict.fromkeys([*FUNNEL_STEPS, "reached"], 0)}
                      for arm in ("empty", "fake")} for label in ("phish", "benign")}
@@ -411,7 +412,7 @@ def funnel(root: Path) -> dict:
         "arms": {label: {arm: c | {"outcomes": dict(sorted(c["outcomes"].items()))} for arm, c in arms.items()}
                  for label, arms in tally.items()},
         "phish_pages": {"titles": [[status, title, n] for (status, title), n in titles.most_common(15)],
-                        "final_sites": [[site, n] for site, n in sites.most_common(15)]},
+                        "response_sites": [[site, n] for site, n in sites.most_common(15)]},
     }
 
 

@@ -186,17 +186,28 @@ def test_u4_once_refuses_before_its_time_and_runs_after_it(ctl):
 
 
 def test_a_target_variable_from_the_operators_shell_does_not_reach_a_target_that_leaves_it_unset(ctl):
-    pilot = ctl.host["c5-pilot"]
-    out, calls = ctl.run("c5-pilot", "once", "https://a.test/", env={"CTL_FROZEN_UNTIL": "2099-01-01T00:00:00Z"})
+    week = ctl.host["c5-week"]
+    out, calls = ctl.run("c5-week", "once", "https://a.test/", env={"CTL_FROZEN_UNTIL": "2099-01-01T00:00:00Z"})
     assert out.returncode == 0, out.stderr
-    assert [(c["cmd"], c["argv"][0]) for c in calls] == [("ssh", pilot)]
+    assert [(c["cmd"], c["argv"][0]) for c in calls] == [("ssh", week)]
+
+
+def test_the_pilot_runs_no_deploy_or_once_during_the_week_and_still_reports_its_status(ctl):
+    # The pilot and the week share the C5 host's one unit and run.env, so a pilot deploy would end the week.
+    thaw = target_env(DEPLOY / "c5-pilot.env")["CTL_FROZEN_UNTIL"]
+    assert datetime.fromisoformat(thaw) >= datetime.fromisoformat("2026-12-14T00:00:00Z")
+    for args in (["deploy"], ["once", "https://a.test/"]):
+        out, calls = ctl.run("c5-pilot", *args, now="2026-12-07T12:00:00Z")
+        assert out.returncode == 1 and thaw in out.stderr and calls == [], args
+    out, calls = ctl.run("c5-pilot", "status", now="2026-12-07T12:00:00Z")
+    assert out.returncode == 0 and [c["argv"][0] for c in calls] == [ctl.host["c5-pilot"]]
 
 
 @pytest.mark.parametrize("args", [
     ["u5", "pull"], ["pull"], [], ["../deploy/u4", "pull"], ["u4", "restart"],
     ["c5-pilot", "logs", "10; reboot"], ["c5-pilot", "logs", "-5"],
-    ["c5-pilot", "once", "https://a.test/", "phish;reboot"], ["c5-pilot", "once", "https://a.test/", "Phish"],
-    ["c5-pilot", "once"], ["c5-pilot", "once", ""],
+    ["c5-week", "once", "https://a.test/", "phish;reboot"], ["c5-week", "once", "https://a.test/", "Phish"],
+    ["c5-week", "once"], ["c5-week", "once", ""],
 ])
 def test_an_unknown_target_command_or_argument_prints_the_usage(ctl, args):
     out, calls = ctl.run(*args)
@@ -231,28 +242,28 @@ def test_the_pilot_pulls_from_its_host_into_its_own_folder(ctl):
     assert [(c["cmd"], c["argv"]) for c in calls] == [("ssh", [pilot, f"{PY} status --data /srv/capture/pilot"])]
 
 
-def test_the_pilot_deploy_sends_the_key_on_stdin_only(ctl):
-    pilot = ctl.host["c5-pilot"]
+def test_the_week_deploy_sends_the_key_on_stdin_only(ctl):
+    week = ctl.host["c5-week"]
     (ctl.root / ".env").write_text(f'OTHER=1\nCHAIN_PATROL_API= "{KEY}"\t\r\n')
-    out, calls = ctl.run("c5-pilot", "deploy")
+    out, calls = ctl.run("c5-week", "deploy")
     assert out.returncode == 0, out.stderr
     secret = [i for i, c in enumerate(calls) if KEY in c["stdin"]]
     assert len(secret) == 1
     call = calls[secret[0]]
-    assert (call["cmd"], call["argv"][0], call["stdin"]) == ("ssh", pilot, f"CHAIN_PATROL_API={KEY}\n")
+    assert (call["cmd"], call["argv"][0], call["stdin"]) == ("ssh", week, f"CHAIN_PATROL_API={KEY}\n")
     assert all(part in call["argv"][-1] for part in ("umask 077", "/etc/livecapture/secrets.env", "chmod 600"))
     assert not [c["argv"] for c in calls if c["cmd"] == "ssh" and re.search(r"\brm\b", " ".join(c["argv"]))]
     assert not any(KEY in json.dumps([c["argv"], c["env"]]) for c in calls) and KEY not in out.stdout + out.stderr
     ssh = [c["argv"] for c in calls if c["cmd"] == "ssh"]
-    assert ssh[-1] == [pilot, "bash", "/opt/anti-phish/capture/deploy/setup.sh", "c5-pilot"] and secret[0] < len(calls) - 1
-    assert [c["argv"][-1] for c in calls if c["cmd"] == "rsync"] == [f"{pilot}:/opt/anti-phish/capture/"]
+    assert ssh[-1] == [week, "bash", "/opt/anti-phish/capture/deploy/setup.sh", "c5-week"] and secret[0] < len(calls) - 1
+    assert [c["argv"][-1] for c in calls if c["cmd"] == "rsync"] == [f"{week}:/opt/anti-phish/capture/"]
 
 
-def test_the_pilot_deploy_keeps_the_key_out_of_a_bash_x_trace(ctl):
+def test_the_week_deploy_keeps_the_key_out_of_a_bash_x_trace(ctl):
     (ctl.root / ".env").write_text(f"CHAIN_PATROL_API={KEY}\n")
-    out, calls = ctl.run("c5-pilot", "deploy", xtrace=True)
+    out, calls = ctl.run("c5-week", "deploy", xtrace=True)
     assert out.returncode == 0, out.stderr
-    assert f"+ HOST={ctl.host['c5-pilot']}" in out.stderr  # the trace ran up to the deploy
+    assert f"+ HOST={ctl.host['c5-week']}" in out.stderr  # the trace ran up to the deploy
     assert KEY not in out.stdout + out.stderr
     assert [c["stdin"] for c in calls if KEY in c["stdin"]] == [f"CHAIN_PATROL_API={KEY}\n"]
 
@@ -261,9 +272,9 @@ def test_the_pilot_deploy_keeps_the_key_out_of_a_bash_x_trace(ctl):
     f"export CHAIN_PATROL_API={KEY}\n", f"CHAIN_PATROL_API={KEY} # from email\n",
     f'export\tCHAIN_PATROL_API="{KEY}"\t# from email\r\n', f"CHAIN_PATROL_API='{KEY}'#note\n",
 ])
-def test_the_pilot_deploy_reads_an_exported_key_and_drops_an_inline_comment(ctl, line):
+def test_the_week_deploy_reads_an_exported_key_and_drops_an_inline_comment(ctl, line):
     (ctl.root / ".env").write_text(f"OTHER=1\n{line}")
-    out, calls = ctl.run("c5-pilot", "deploy")
+    out, calls = ctl.run("c5-week", "deploy")
     assert out.returncode == 0, out.stderr
     assert [c["stdin"] for c in calls if "CHAIN_PATROL_API" in c["stdin"]] == [f"CHAIN_PATROL_API={KEY}\n"]
 
@@ -273,15 +284,15 @@ def test_a_deploy_uploads_the_tranco_list_only_to_a_target_that_reads_it(ctl):
     (ctl.root / ".env").write_text(f"CHAIN_PATROL_API={KEY}\n")
     no_files = {"SHIM_NO_FILES": "1"}
     uploads = lambda calls: [c for c in calls if "GQ9JK" in " ".join(c["argv"])]
-    # The fixture's repo holds no Tranco archive, and c5-pilot reads no Tranco list.
-    out, calls = ctl.run("c5-pilot", "deploy", env=no_files)
+    # The fixture's repo holds no Tranco archive, and c5-pilot reads no Tranco list. Its freeze ends on 2026-12-14.
+    out, calls = ctl.run("c5-pilot", "deploy", now="2026-12-14T00:00:00Z", env=no_files)
     assert out.returncode == 0, out.stderr
     assert uploads(calls) == [] and calls[-1]["argv"][-1] == "c5-pilot"
 
     archive = ctl.root / "data" / "brands" / "raw" / "tranco-5eb0b33de1e2.gz"
     archive.parent.mkdir(parents=True)
     archive.write_bytes(gzip.compress(b"1,a.test\n2,b.test\n"))
-    out, calls = ctl.run("c5-pilot", "deploy", env=no_files)
+    out, calls = ctl.run("c5-pilot", "deploy", now="2026-12-14T00:00:00Z", env=no_files)
     assert out.returncode == 0 and uploads(calls) == []
 
     out, calls = ctl.run("u4", "deploy", now="2026-12-05T08:41:29Z", env=no_files)
@@ -306,9 +317,9 @@ def test_a_deploy_uploads_the_tranco_list_only_to_a_target_that_reads_it(ctl):
 
 
 @pytest.mark.parametrize("env_file", [None, "OTHER=1\n", "CHAIN_PATROL_API=\n", 'CHAIN_PATROL_API= " \t"\r\n'])
-def test_a_pilot_deploy_without_the_key_copies_nothing(ctl, env_file):
+def test_a_week_deploy_without_the_key_copies_nothing(ctl, env_file):
     if env_file is not None:
         (ctl.root / ".env").write_text(env_file)
-    out, calls = ctl.run("c5-pilot", "deploy")
+    out, calls = ctl.run("c5-week", "deploy")
     assert out.returncode == 1 and "CHAIN_PATROL_API" in out.stderr
     assert calls == [] and not ctl.version.exists()

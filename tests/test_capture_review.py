@@ -463,7 +463,7 @@ def test_funnel_counts_the_captures_at_each_wallet_step_per_label_and_arm_in_hol
     assert report["arms"]["phish"]["empty"]["outcomes"] == {"loaded": 1, "nav_error": 1}
     assert report["complete"] is True
     assert report["phish_pages"] == {"titles": [[200, "Sign in", 2], [403, ("Access denied " + "x" * 60)[:60], 1]],
-                                     "final_sites": [["google.com", 2], ["solana.test", 1]]}
+                                     "response_sites": [["google.com", 2], ["solana.test", 1]]}
 
 
 def test_funnel_counts_a_capture_whose_fields_are_missing_and_skips_malformed_events(tmp_path):
@@ -482,7 +482,7 @@ def test_funnel_counts_a_capture_whose_fields_are_missing_and_skips_malformed_ev
         "captures": 1, "outcomes": {"timeout": 1}, "probed": 0, "connect_click": 0, "connect_click_failed": 0,
         "wallet_choice_click": 0, "wallet_choice_click_failed": 0, "wallet_request": 0, "connected": 0, "claim_click": 0, "claim_click_failed": 0, "reached": 0,
     }
-    assert report["phish_pages"] == {"titles": [[None, "", 1]], "final_sites": [["kit.xyz", 1]]}
+    assert report["phish_pages"] == {"titles": [[None, "", 1]], "response_sites": [["kit.xyz", 1]]}
 
 
 def test_funnel_counts_a_connection_by_the_methods_the_crawler_counts():
