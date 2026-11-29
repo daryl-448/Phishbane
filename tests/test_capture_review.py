@@ -3,6 +3,7 @@ import gzip
 import json
 
 import pytest
+from livecapture import crawl
 
 import capture_review as cr
 
@@ -271,8 +272,8 @@ def test_holdings_count_each_arms_captures_by_source_whatever_their_outcome(tmp_
     }
 
 
-def stub_call(t, method, src="stub", type_="stub_call"):
-    return {"t": t, "src": src, "doc": None, "type": type_, "method": method, "answer": "reject"}
+def stub_call(t, method, src="stub", type_="stub_call", answer="reject"):
+    return {"t": t, "src": src, "doc": None, "type": type_, "method": method, "answer": answer}
 
 
 def test_holdings_count_the_captures_whose_stub_got_a_reaching_call_apart_from_the_rule(tmp_path):
@@ -402,3 +403,76 @@ def test_holdings_join_captures_that_share_a_key_through_another_capture(tmp_pat
     write(tmp_path, kit_record("c", True, [{"spender": two, "to": TOKEN}, {"to": one}]))
     write(tmp_path, kit_record("d", True, [{"to": three}]))
     assert by_address(cr.holdings(tmp_path)) == {"fake": 2, "empty": 0}
+
+
+def test_wilson_bounds_stay_within_0_and_1():
+    assert cr.wilson(0, 1007)[0] == 0.0 and cr.wilson(1007, 1007)[1] == 1.0
+    assert all(0.0 <= lo <= hi <= 1.0 for n in range(1, 101) for k in range(n + 1) for lo, hi in [cr.wilson(k, n)])
+
+
+def probe(t):
+    return page(t, "wallet_probe", surface="window.ethereum")
+
+
+def click(t, step):
+    return crawler(t, "wallet_click", step=step, text=step.title(), frame="https://x.test/")
+
+
+def test_funnel_counts_the_captures_at_each_wallet_step_per_label_and_arm_in_holdings_window(tmp_path):
+    def capture(task_id, label, fake, events, outcome="loaded", final=None, title=None, status=200, started=1_000_000.0):
+        rec = wallet_record(task_id, label, fake, [], outcome, started)
+        rec["events"] = events
+        if final:
+            rec["response"]["url"] = final
+        if title:
+            rec["html"]["a"] = f"<html><head><title>{title}</title></head><body></body></html>"
+        rec["response"]["status"] = status
+        write(tmp_path, rec)
+
+    capture("drained", "phish", True, [
+        probe(1), page(2, "wallet_probe", surface="window.solana"), click(3, "connect"),
+        page(4, "wallet_request", method="eth_requestAccounts"), stub_call(5, "eth_requestAccounts", answer="result"),
+        click(6, "claim"), page(7, "wallet_request", method="eth_sendTransaction"),
+    ], final="https://drive.google.com/file")
+    capture("refused", "phish", True, [
+        probe(1), click(2, "connect"), click(3, "wallet"), page(4, "wallet_request", method="wallet_requestPermissions"),
+        stub_call(5, "wallet_requestPermissions"), stub_call(6, "eth_accounts", answer="result"),
+    ], final="https://accounts.google.com/")
+    capture("solana", "phish", False, [page(1, "wallet_request", method="connect"), stub_call(2, "connect", answer="result")],
+            title="Access denied " + "x" * 60, status=403)
+    capture("dead", "phish", False, [], outcome="nav_error")
+    capture("shop", "benign", False, [click(1, "connect"), page(2, "wallet_request", method="eth_accounts")])
+    capture("news", "benign", True, [probe(1)])
+    capture("after", "phish", True, [probe(1)], started=1_000_000.0 + cr.PILOT_MS)
+
+    report = cr.funnel(tmp_path)
+    steps = ("captures", "probed", "connect_click", "wallet_request", "connected", "claim_click", "reached")
+    assert {(label, arm): tuple(a[s] for s in steps) for label, arms in report["arms"].items() for arm, a in arms.items()} == {
+        ("phish", "fake"): (2, 2, 2, 2, 1, 1, 1), ("phish", "empty"): (2, 0, 0, 1, 1, 0, 0),
+        ("benign", "fake"): (1, 1, 0, 0, 0, 0, 0), ("benign", "empty"): (1, 0, 1, 1, 0, 0, 0),
+    }
+    assert report["arms"]["phish"]["empty"]["outcomes"] == {"loaded": 1, "nav_error": 1}
+    assert report["complete"] is True
+    assert report["phish_pages"] == {"titles": [[200, "Sign in", 2], [403, ("Access denied " + "x" * 60)[:60], 1]],
+                                     "final_sites": [["google.com", 2], ["solana.test", 1]]}
+
+
+def test_funnel_counts_a_capture_whose_fields_are_missing_and_skips_events_a_page_could_forge(tmp_path):
+    rec = wallet_record("bare", "phish", True, [], outcome="timeout")
+    rec["task"]["url"] = "https://app.kit.xyz/claim"
+    rec |= {"response": None, "snapshots": []}
+    rec["events"] = [
+        {"t": 1}, {"t": 2, "type": "wallet_probe"}, {"t": 3, "src": "crawler", "type": "wallet_click"},
+        page(4, "wallet_request"), page(5, "wallet_request", method=["eth_requestAccounts"]),
+        stub_call(6, ["connect"], answer="result"), {"t": 7, "src": "stub", "type": "stub_call", "method": "connect"},
+        stub_call(8, "connect", src="page", answer="result"),
+    ]
+    write(tmp_path, rec)
+    report = cr.funnel(tmp_path)
+    assert report["arms"]["phish"]["fake"] == {"captures": 1, "outcomes": {"timeout": 1}, "probed": 0, "connect_click": 0,
+                                               "wallet_request": 0, "connected": 0, "claim_click": 0, "reached": 0}
+    assert report["phish_pages"] == {"titles": [[None, "", 1]], "final_sites": [["kit.xyz", 1]]}
+
+
+def test_funnel_counts_a_connection_by_the_methods_the_crawler_counts():
+    assert cr.CONNECTS == crawl.CONNECTS

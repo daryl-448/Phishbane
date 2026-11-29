@@ -4,6 +4,7 @@
     uv run python scripts/capture_review.py sample --seed 4 --since 2026-11-21T08:41:29Z [--until ...] [--n 25] [--out runs/capture-review]
     uv run python scripts/capture_review.py checks runs/capture-review/seed-4/checks.tsv
     uv run python scripts/capture_review.py holdings --root data/captures-c5/pilot
+    uv run python scripts/capture_review.py funnel --root data/captures-c5/pilot
 
 `summary` prints counts by class, kind, and outcome, captures per UTC day, the longest gap between captures, and
 the delay from the first feed listing to the capture. `sample` draws n phish and n benign captures, runs the checks
@@ -11,7 +12,9 @@ that need no eyes, and writes `sheet.html` and `checks.tsv` for the rest. `check
 reports each column, with a Wilson interval for the share of phish that show a live phishing page. `--since` and
 `--until` keep captures that started at or after one UTC time and before another. The U4 week runs from
 2026-11-21T08:41:29Z to 2026-11-28T08:41:29Z (docs/PLAN.md, U4). `holdings` applies the C5 pilot's rule for the stub
-wallet's holdings mode to a pull folder (docs/PLAN.md, C5).
+wallet's holdings mode to a pull folder (docs/PLAN.md, C5). `funnel` counts, per label and arm over the same window,
+the captures that reach each step from a wallet probe to a reaching request, and lists the phish pages' leading
+titles and final sites. It describes the pull and decides nothing.
 """
 
 import argparse
@@ -199,7 +202,7 @@ def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
     p = k / n
     centre = (p + z * z / (2 * n)) / (1 + z * z / n)
     half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
-    return (centre - half, centre + half)
+    return (max(0.0, centre - half), min(1.0, centre + half))
 
 
 def newcombe(k1: int, n1: int, k2: int, n2: int) -> tuple[float, float, float]:
@@ -225,11 +228,17 @@ REACH_METHODS = frozenset({
 REQUEST_FIELDS = ("to", "spender", "selector", "primary_type", "domain_name")
 
 
+def method_name(e: dict) -> str | None:
+    """An event's method, or None when it is not a string. A page can write an event of any shape."""
+    method = e.get("method")
+    return method if isinstance(method, str) else None
+
+
 def reaching_events(rec: dict, src: str = "page", event: str = "wallet_request") -> list[dict]:
-    """The events from src of type event whose method asks to sign or send a transaction or typed data. A page can
-    write an event of any shape, so each field is read as optional and the method must be a name."""
+    """The events from src of type event whose method asks to sign or send a transaction or typed data. Each field
+    is read as optional."""
     return [e for e in rec["events"] if e.get("src") == src and e.get("type") == event
-            and isinstance(e.get("method"), str) and e["method"] in REACH_METHODS]
+            and method_name(e) in REACH_METHODS]
 
 
 def reach_methods(rec: dict, src: str = "page", event: str = "wallet_request") -> list[str]:
@@ -263,6 +272,18 @@ def groups(key_sets: list[set[str]]) -> int:
 PILOT_MS = 24 * 3_600_000
 
 
+def pilot_window(root: Path) -> tuple[dict | None, bool, list[Path]]:
+    start = first_start(root)
+    if start is None:
+        return None, False, []
+    end = start + PILOT_MS
+    return {"start": iso(start), "end": iso(end)}, bool(capture_paths(root, end)), capture_paths(root, start, end)
+
+
+def label_arm(rec: dict) -> tuple[str, str]:
+    return rec["task"]["label"], "fake" if rec["crawler"]["wallet"]["fake_holdings"] else "empty"
+
+
 def holdings(root: Path) -> dict:
     """The C5 pilot's rule for the holdings mode, fixed before the pilot, over the captures that started in the 24 h
     from the first capture. Per label and arm, the arm being the record's crawler.wallet.fake_holdings: the captures
@@ -279,14 +300,13 @@ def holdings(root: Path) -> dict:
     `stub_reached` counts the captures in which a reaching method reached the stub, including calls the hook missed.
     It describes an arm and is not part of the rule. `complete` is true once the pull holds a capture that started at
     or after the window's end, so a pick from a window still running says so."""
-    start = first_start(root)
-    end = None if start is None else start + PILOT_MS
+    window, complete, paths = pilot_window(root)
     tally = {label: {arm: {"sources": Counter(), "outcomes": Counter(), "reached": 0, "stub_reached": 0}
                      for arm in ("empty", "fake")} for label in ("phish", "benign")}
     reaching, keys = [], {"empty": [], "fake": []}
-    for p in [] if start is None else capture_paths(root, start, end):
+    for p in paths:
         rec = read(p)
-        label, arm = rec["task"]["label"], "fake" if rec["crawler"]["wallet"]["fake_holdings"] else "empty"
+        label, arm = label_arm(rec)
         c = tally[label][arm]
         c["sources"][rec["task"]["source"]] += 1
         c["outcomes"][rec["outcome"]] += 1
@@ -310,8 +330,8 @@ def holdings(root: Path) -> dict:
                 "stub_reached": c["stub_reached"]}
 
     report = {
-        "window": None if start is None else {"start": iso(start), "end": iso(end)},
-        "complete": start is not None and bool(capture_paths(root, end)),
+        "window": window,
+        "complete": complete,
         "arms": {label: {arm: arm_report(c) for arm, c in arms.items()} for label, arms in tally.items()},
         "phish_fake_minus_empty": None,
         "phish_fake_minus_empty_by_address": None,
@@ -333,6 +353,54 @@ def holdings(root: Path) -> dict:
         report["pick"] = ("fake" if all(lo > 0 for lo, _ in intervals)
                           else "empty" if all(hi < 0 for _, hi in intervals) else "split")
     return report
+
+
+CONNECTS = frozenset({"eth_requestAccounts", "wallet_requestPermissions", "standard:connect", "connect"})
+
+FUNNEL_STEPS = {
+    "probed": lambda e: e.get("src") == "page" and e.get("type") == "wallet_probe",
+    "connect_click": lambda e: e.get("src") == "crawler" and e.get("type") == "wallet_click" and e.get("step") == "connect",
+    "wallet_request": lambda e: e.get("src") == "page" and e.get("type") == "wallet_request"
+                                and method_name(e) is not None,
+    "connected": lambda e: e.get("src") == "stub" and e.get("type") == "stub_call" and e.get("answer") == "result"
+                           and method_name(e) in CONNECTS,
+    "claim_click": lambda e: e.get("src") == "crawler" and e.get("type") == "wallet_click" and e.get("step") == "claim",
+}
+
+
+def funnel(root: Path) -> dict:
+    """How far the captures in holdings' window went toward a wallet request, per label and arm: the captures, their
+    outcomes, the captures with an event of each step of FUNNEL_STEPS, and those that reach a transaction or
+    typed-data request, as holdings counts them. A capture counts at every step it shows, so a page that asks the
+    wallet with no click counts at the request and not at the click. `phish_pages` covers the phish captures that did
+    not end in nav_error: the 15 commonest pairs of response status and the title of the first snapshot, cut to 60
+    characters, and the 15 commonest registered domains of the final URL, the response's or else the task's."""
+    window, complete, paths = pilot_window(root)
+    tally = {label: {arm: {"captures": 0, "outcomes": Counter(), **dict.fromkeys([*FUNNEL_STEPS, "reached"], 0)}
+                     for arm in ("empty", "fake")} for label in ("phish", "benign")}
+    titles, sites = Counter(), Counter()
+    for p in paths:
+        rec = read(p)
+        label, arm = label_arm(rec)
+        c = tally[label][arm]
+        c["captures"] += 1
+        c["outcomes"][rec["outcome"]] += 1
+        for step, shows in FUNNEL_STEPS.items():
+            c[step] += any(shows(e) for e in rec["events"])
+        c["reached"] += bool(reach_methods(rec))
+        if label == "phish" and rec["outcome"] != "nav_error":
+            response, snapshots = rec.get("response") or {}, rec.get("snapshots") or []
+            doc = rec["html"].get(snapshots[0].get("html_sha256")) if snapshots else None
+            titles[(response.get("status"), page_text(doc)[0][:60] if doc else "")] += 1
+            sites[reg_domain(url_host(response.get("url") or rec["task"]["url"]))] += 1
+    return {
+        "window": window,
+        "complete": complete,
+        "arms": {label: {arm: c | {"outcomes": dict(sorted(c["outcomes"].items()))} for arm, c in arms.items()}
+                 for label, arms in tally.items()},
+        "phish_pages": {"titles": [[status, title, n] for (status, title), n in titles.most_common(15)],
+                        "final_sites": [[site, n] for site, n in sites.most_common(15)]},
+    }
 
 
 def checks(path: Path) -> dict:
@@ -373,6 +441,8 @@ def main() -> None:
     c.add_argument("tsv", type=Path)
     h = sub.add_parser("holdings")
     h.add_argument("--root", type=Path, required=True)
+    f = sub.add_parser("funnel")
+    f.add_argument("--root", type=Path, required=True)
     args = ap.parse_args()
     if args.cmd == "summary":
         print(json.dumps(summary(args.root, args.since, args.until), indent=1))
@@ -380,6 +450,8 @@ def main() -> None:
         print(sample(args.root, args.seed, args.n, args.out, args.since, args.until))
     elif args.cmd == "holdings":
         print(json.dumps(holdings(args.root), indent=1))
+    elif args.cmd == "funnel":
+        print(json.dumps(funnel(args.root), indent=1))
     else:
         print(json.dumps(checks(args.tsv), indent=1))
 
