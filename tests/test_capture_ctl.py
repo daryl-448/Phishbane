@@ -105,7 +105,7 @@ def ctl(tmp_path):
 
 def test_every_target_has_its_own_pull_folder_a_data_folder_the_unit_can_write_and_arguments_run_accepts():
     targets = sorted(DEPLOY.glob("*.env"))
-    assert {t.stem for t in targets} >= {"u4", "c5-pilot"}
+    assert {t.stem for t in targets} >= {"u4", "c5-pilot", "c5-week"}
     pulls = []
     for target in targets:
         show = 'set -eu; source "$1"; printf "%s\\n" "$CTL_HOST" "$CTL_PULL" "$LIVECAPTURE_DATA" "$LIVECAPTURE_ARGS"'
@@ -292,6 +292,17 @@ def test_a_deploy_uploads_the_tranco_list_only_to_a_target_that_reads_it(ctl):
     ]
     out, calls = ctl.run("u4", "deploy", now="2026-12-05T08:41:29Z")
     assert out.returncode == 0 and [c["argv"][1:] for c in uploads(calls)] == [["test", "-f", "/srv/capture/feeds/tranco/GQ9JK.csv"]]
+
+    # The week reads Tranco among three benign lists and polls ChainPatrol, so it gets both the list and the key.
+    week = ctl.host["c5-week"]
+    out, calls = ctl.run("c5-week", "deploy", env=no_files)
+    assert out.returncode == 0, out.stderr
+    assert [(c["argv"], c["stdin"]) for c in uploads(calls)] == [
+        ([week, "test", "-f", "/srv/capture/week/feeds/tranco/GQ9JK.csv"], ""),
+        ([week, "cat >/opt/anti-phish/capture/deploy/tranco-GQ9JK.csv"], "1,a.test\n2,b.test\n"),
+    ]
+    assert [c["stdin"] for c in calls if "CHAIN_PATROL_API" in c["stdin"]] == [f"CHAIN_PATROL_API={KEY}\n"]
+    assert calls[-1]["argv"] == [week, "bash", "/opt/anti-phish/capture/deploy/setup.sh", "c5-week"]
 
 
 @pytest.mark.parametrize("env_file", [None, "OTHER=1\n", "CHAIN_PATROL_API=\n", 'CHAIN_PATROL_API= " \t"\r\n'])

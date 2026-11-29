@@ -357,14 +357,23 @@ def holdings(root: Path) -> dict:
 
 CONNECTS = frozenset({"eth_requestAccounts", "wallet_requestPermissions", "standard:connect", "connect"})
 
+def wallet_click(step: str, failed: bool = False):
+    """Whether an event is the crawler's click of a wallet step, or with failed, a click that Playwright reported as
+    failed, such as one that timed out because a dialog covered the control."""
+    return lambda e: (e.get("src") == "crawler" and e.get("type") == "wallet_click" and e.get("step") == step
+                      and (not failed or "error" in e))
+
+
 FUNNEL_STEPS = {
     "probed": lambda e: e.get("src") == "page" and e.get("type") == "wallet_probe",
-    "connect_click": lambda e: e.get("src") == "crawler" and e.get("type") == "wallet_click" and e.get("step") == "connect",
+    "connect_click": wallet_click("connect"),
+    "connect_click_failed": wallet_click("connect", failed=True),
     "wallet_request": lambda e: e.get("src") == "page" and e.get("type") == "wallet_request"
                                 and method_name(e) is not None,
     "connected": lambda e: e.get("src") == "stub" and e.get("type") == "stub_call" and e.get("answer") == "result"
                            and method_name(e) in CONNECTS,
-    "claim_click": lambda e: e.get("src") == "crawler" and e.get("type") == "wallet_click" and e.get("step") == "claim",
+    "claim_click": wallet_click("claim"),
+    "claim_click_failed": wallet_click("claim", failed=True),
 }
 
 
@@ -372,7 +381,8 @@ def funnel(root: Path) -> dict:
     """How far the captures in holdings' window went toward a wallet request, per label and arm: the captures, their
     outcomes, the captures with an event of each step of FUNNEL_STEPS, and those that reach a transaction or
     typed-data request, as holdings counts them. A capture counts at every step it shows, so a page that asks the
-    wallet with no click counts at the request and not at the click. `phish_pages` covers the phish captures that did
+    wallet with no click counts at the request and not at the click. A click step counts each click the crawler tried,
+    and its `_failed` step counts those that Playwright reported as failed. `phish_pages` covers the phish captures that did
     not end in nav_error: the 15 commonest pairs of response status and the title of the first snapshot, cut to 60
     characters, and the 15 commonest registered domains of the final URL, the response's or else the task's."""
     window, complete, paths = pilot_window(root)

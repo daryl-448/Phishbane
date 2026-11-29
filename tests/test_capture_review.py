@@ -414,6 +414,9 @@ def probe(t):
     return page(t, "wallet_probe", surface="window.ethereum")
 
 
+TIMEOUT = "ElementHandle.click: Timeout 3000ms exceeded."
+
+
 def click(t, step):
     return crawler(t, "wallet_click", step=step, text=step.title(), frame="https://x.test/")
 
@@ -435,21 +438,26 @@ def test_funnel_counts_the_captures_at_each_wallet_step_per_label_and_arm_in_hol
         click(6, "claim"), page(7, "wallet_request", method="eth_sendTransaction"),
     ], final="https://drive.google.com/file")
     capture("refused", "phish", True, [
-        probe(1), click(2, "connect"), click(3, "wallet"), page(4, "wallet_request", method="wallet_requestPermissions"),
+        # A dialog that the page opened on load covers the connect button, so the click times out.
+        probe(1), click(2, "connect") | {"error": TIMEOUT}, click(3, "wallet"),
+        page(4, "wallet_request", method="wallet_requestPermissions"),
         stub_call(5, "wallet_requestPermissions"), stub_call(6, "eth_accounts", answer="result"),
     ], final="https://accounts.google.com/")
     capture("solana", "phish", False, [page(1, "wallet_request", method="connect"), stub_call(2, "connect", answer="result")],
             title="Access denied " + "x" * 60, status=403)
     capture("dead", "phish", False, [], outcome="nav_error")
-    capture("shop", "benign", False, [click(1, "connect"), page(2, "wallet_request", method="eth_accounts")])
+    capture("shop", "benign", False, [
+        click(1, "connect"), page(2, "wallet_request", method="eth_accounts"), click(3, "claim") | {"error": TIMEOUT},
+    ])
     capture("news", "benign", True, [probe(1)])
     capture("after", "phish", True, [probe(1)], started=1_000_000.0 + cr.PILOT_MS)
 
     report = cr.funnel(tmp_path)
-    steps = ("captures", "probed", "connect_click", "wallet_request", "connected", "claim_click", "reached")
+    steps = ("captures", "probed", "connect_click", "connect_click_failed", "wallet_request", "connected", "claim_click",
+             "claim_click_failed", "reached")
     assert {(label, arm): tuple(a[s] for s in steps) for label, arms in report["arms"].items() for arm, a in arms.items()} == {
-        ("phish", "fake"): (2, 2, 2, 2, 1, 1, 1), ("phish", "empty"): (2, 0, 0, 1, 1, 0, 0),
-        ("benign", "fake"): (1, 1, 0, 0, 0, 0, 0), ("benign", "empty"): (1, 0, 1, 1, 0, 0, 0),
+        ("phish", "fake"): (2, 2, 2, 1, 2, 1, 1, 0, 1), ("phish", "empty"): (2, 0, 0, 0, 1, 1, 0, 0, 0),
+        ("benign", "fake"): (1, 1, 0, 0, 0, 0, 0, 0, 0), ("benign", "empty"): (1, 0, 1, 0, 1, 0, 1, 1, 0),
     }
     assert report["arms"]["phish"]["empty"]["outcomes"] == {"loaded": 1, "nav_error": 1}
     assert report["complete"] is True
@@ -457,7 +465,7 @@ def test_funnel_counts_the_captures_at_each_wallet_step_per_label_and_arm_in_hol
                                      "final_sites": [["google.com", 2], ["solana.test", 1]]}
 
 
-def test_funnel_counts_a_capture_whose_fields_are_missing_and_skips_events_a_page_could_forge(tmp_path):
+def test_funnel_counts_a_capture_whose_fields_are_missing_and_skips_malformed_events(tmp_path):
     rec = wallet_record("bare", "phish", True, [], outcome="timeout")
     rec["task"]["url"] = "https://app.kit.xyz/claim"
     rec |= {"response": None, "snapshots": []}
@@ -469,8 +477,10 @@ def test_funnel_counts_a_capture_whose_fields_are_missing_and_skips_events_a_pag
     ]
     write(tmp_path, rec)
     report = cr.funnel(tmp_path)
-    assert report["arms"]["phish"]["fake"] == {"captures": 1, "outcomes": {"timeout": 1}, "probed": 0, "connect_click": 0,
-                                               "wallet_request": 0, "connected": 0, "claim_click": 0, "reached": 0}
+    assert report["arms"]["phish"]["fake"] == {
+        "captures": 1, "outcomes": {"timeout": 1}, "probed": 0, "connect_click": 0, "connect_click_failed": 0,
+        "wallet_request": 0, "connected": 0, "claim_click": 0, "claim_click_failed": 0, "reached": 0,
+    }
     assert report["phish_pages"] == {"titles": [[None, "", 1]], "final_sites": [["kit.xyz", 1]]}
 
 
