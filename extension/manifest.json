@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "anti-phish (research build)",
   "version": "0.1.0",
-  "description": "Scores each page with U5's event model on the device. Nothing leaves the browser.",
+  "description": "Scores each page with a phishing model that runs on the device. Nothing leaves the browser.",
   "minimum_chrome_version": "124",
   "permissions": ["webNavigation", "webRequest", "offscreen"],
   "host_permissions": ["<all_urls>"],

@@ -1,9 +1,10 @@
-// One decision point's risk under U5's `event` model: the snapshot's StaticView and stage-1 score, the brand
-// features, and the event features of the record so far. Shared by the offscreen document and the tests.
+// One decision point's risk under the exported `event` model (U5's inputs, U6's refit): the snapshot's StaticView
+// and stage-1 score, the brand features, and the event features of the record so far. Shared by the offscreen
+// document and the tests.
 //
 // The brand features are U2's alias claim (brands.js) and two verifier answers (verifier.js). The verifier runs only
 // on a hardware WebGPU adapter. Without one, `brand_p` and `brand_p_signin` are missing, which the trees route as
-// they learned for missing values; on val that lowers TPR at the 1e-3 threshold from 0.593 to 0.528 (docs/PLAN.md, U6).
+// they learned for missing values; on val that lowered U5's TPR at the 1e-3 threshold from 0.593 to 0.528 (docs/PLAN.md, U6).
 
 import { fetchBrands } from './brands.js';
 import { loadSuffixes } from './domains.js';
