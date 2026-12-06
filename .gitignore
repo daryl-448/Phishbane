@@ -18,3 +18,4 @@ runs/*/*
 prototypes/
 capture/VERSION
 .env
+!runs/u5/manifest-*.tsv
