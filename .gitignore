@@ -20,3 +20,7 @@ capture/VERSION
 .env
 !runs/u5/manifest-*.tsv
 !runs/u5/report-*
+extension/model/*
+!extension/model/manifest.json
+extension/node_modules/
+extension/content/instrument.js

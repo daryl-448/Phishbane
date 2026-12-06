@@ -55,3 +55,35 @@ def browser():
 
     with Browser() as b:
         yield b
+
+
+EXTENSION = Path(__file__).resolve().parent.parent / "extension"
+
+
+@pytest.fixture(scope="session")
+def ext_server():
+    """extension/ served on 127.0.0.1, so a page can import its ES modules and fetch its model files."""
+    handler = type("Handler", (_Handler,), {"server_log": []})
+    server = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(handler, directory=str(EXTENSION)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+
+
+@pytest.fixture(scope="session")
+def playwright_session():
+    """One sync Playwright driver for the extension tests; a process can run only one."""
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as pw:
+        yield pw
+
+
+@pytest.fixture(scope="session")
+def ext_page(ext_server, playwright_session):
+    """A Chromium page on extension/tests/harness.html. Evaluate `await import('/src/<module>.js')` in it."""
+    browser = playwright_session.chromium.launch(channel="chromium")
+    page = browser.new_page()
+    page.goto(f"{ext_server}/tests/harness.html")
+    yield page
+    browser.close()

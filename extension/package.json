@@ -1,0 +1,8 @@
+{
+  "name": "anti-phish-extension",
+  "private": true,
+  "description": "U6's MV3 extension (docs/PLAN.md, U6). The only dependency is MediaPipe's Decision Maker for the brand verifier.",
+  "dependencies": {
+    "@mediapipe/tasks-decision": "1.3.0"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "inputs": {
+    "data/models/url_html.pkl": "ddba70435d6acbf8e69cb68feb66172e697af3b398b902dd89693b8994ba5f3c",
+    "runs/u5/models.pkl": "a05d652d53168f613ac8d17fd4fbe0720ca3d7d30bb77e7940ce67cc213b8b92",
+    "runs/u5/select.json": "c28b378df09af51beb59d268ba8ac8e22c43c35fdb703594795de2ed9e46648a"
+  },
+  "instrument": {
+    "commit": "cb54c75",
+    "sha256": "d61dbfa5942e77346ad2515df515a2039ce80bc9d0c81bcf65f195d9edfed503"
+  },
+  "files": {
+    "stage1.json": "60d84743b140f39b7d015ed82fa06f1ac180d0fec35d0dfb062fd5358ccd2375",
+    "stage1.bin": "e481d9bee801cf607fabd958f016fc5feef0fe09a3b5b917d030229205a61877",
+    "event.json": "c64f69ff62bcea63cee321179e65cc3aba2760c009aef5bd6f036af236402458",
+    "suffixes.json": "94f535d1d614f038afb73d1b2381a9928b4d2a1283b23903f572f2d9c170bdd3"
+  }
+}

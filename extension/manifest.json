@@ -1,0 +1,32 @@
+{
+  "manifest_version": 3,
+  "name": "anti-phish (research build)",
+  "version": "0.1.0",
+  "description": "Scores each page with U5's event model on the device. Nothing leaves the browser.",
+  "minimum_chrome_version": "124",
+  "permissions": ["webNavigation", "webRequest", "offscreen"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content/collect.js"],
+      "run_at": "document_start",
+      "all_frames": true,
+      "match_about_blank": true,
+      "world": "ISOLATED"
+    },
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content/instrument.js"],
+      "run_at": "document_start",
+      "all_frames": true,
+      "match_about_blank": true,
+      "world": "MAIN"
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; object-src 'none'"
+  },
+  "action": { "default_title": "anti-phish" }
+}
