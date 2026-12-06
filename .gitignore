@@ -24,3 +24,7 @@ extension/model/*
 !extension/model/manifest.json
 extension/node_modules/
 extension/content/instrument.js
+!runs/u6/refit/
+runs/u6/refit/*
+!runs/u6/refit/select.json
+!runs/u6/refit/report-*
