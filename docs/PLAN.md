@@ -21,7 +21,7 @@ This plan orders the work toward the research question in [DESIGN.md](DESIGN.md)
 | U3 | Structure features for stage 1: DOM path n-grams and stacked trees, with SpecularNet as the comparison (done) | U0 | U1, U2, U4 |
 | U4 | Live capture: an instrumentation script, a crawler, and a daily feed (gate closed 2026-11-28; the crawler keeps running for U5) | none | U1, U2, U3 |
 | U5 | Event-driven risk model on captured timelines (done, 2026-12-06: `event` 0.638 against stage 1's 0.319 on credential phish at FPR 1e-3) | U2, U4 | none |
-| U6 | MV3 browser extension built from the same scripts and models (gate met 2026-12-06; the `notfound` refit is open) | U2, U5 | none |
+| U6 | MV3 browser extension built from the same scripts and models (gate met 2026-12-06; the refit for U5's findings is frozen and waits on `test2`, which ends 2026-12-12 08:41:29 UTC) | U2, U5 | none |
 | C1 | Crypto slices of the PhreshPhish benchmark, by a frozen rule (done) | none | C4 |
 | C2 | Unchanged stage 1 on public crypto scam datasets (done, go) | C1 | C4 |
 | C3 | A crypto model on val, if C2 finds a gap (picked on val: `union`) | C2's go, U5's `stack` refit | C4, C5 |
@@ -365,9 +365,102 @@ On feed labels, `event` minus `stage1-at-load` is +0.368 [+0.105, +0.501] at 1e-
 **Limits.**
 - The fixtures are small local pages. On live sites the extension's timeline can still differ from the crawler's: a user starts a visit with the previous page loaded, so its late requests count toward the new visit; fetch and XHR are told apart by resource timing, which names fetch only after the response ends; and `<link rel=icon>` fetches other than `/favicon.ico` may count as images. No live-site comparison was run, because the U4 crawl ended and a side-by-side crawl would need new captures.
 - The verifier needs a hardware WebGPU adapter and 165 MB of model, and the extension ships `node_modules/@mediapipe/tasks-decision` (59 MB). Where no adapter exists, the extension scores without `p` and `p_signin`, which costs TPR on val (above).
-- The extension uses U5's model as frozen. U5's two findings for U6 stay open: `event` flags 3.2% of benign `notfound` pages at the 1e-3 threshold, and its val threshold overshoots its target on test (0.00127 for 1e-3). Both need a refit with `notfound` pages in the benign training set and a threshold set on more benign pages. U5's test is spent, so such a refit needs a new held-out window, such as captures after C5.
+- The parity, latency, and traffic results above use U5's model as frozen. U5's two findings for U6 were open then: `event` flags 3.2% of benign `notfound` pages at the 1e-3 threshold, and its val threshold overshoots its target on test (0.00127 for 1e-3). The refit below answers both, and the week `test2` scores it.
 - MV3 can stop the service worker. Each tab's timeline lives in the worker's memory, and an open page pings it every 20 s so it stays up. A timeline lost to a restart is not rebuilt.
 - Page events can be forged by the page, as in U5.
+
+### Refit for U5's two findings (protocol frozen 2026-12-06, before any `test2` capture was scored)
+
+U5 left two findings for the extension. Its `event` model flags 3.2% of benign not-found pages at its 1e-3 threshold, because it never trained on such pages. Its val threshold for a 1e-3 target reached an FPR of 0.00127 on test. This section fits `event` again to answer both findings, and scores the answer once on a week that no model has read.
+
+**Splits.** U5's test week is spent, so it becomes the refit's calibration week. The U4 crawler's next week is the held-out one. At 2026-12-06 19:12 UTC the U4 droplet still ran `cb54c75` (protocol version 1, from `/opt/anti-phish/capture/VERSION`) and had 5.72 GB of disk free.
+
+| Split | Captures that start | Use |
+| --- | --- | --- |
+| `train` and `val` | 2026-11-21 08:41:29 to 2026-11-28 08:41:29 | Fit the refit |
+| `test` | 2026-11-28 08:41:29 to 2026-12-05 08:41:29 | Set the refit's thresholds, and check it on U5's hand labels |
+| `test2` | 2026-12-05 08:41:29 to 2026-12-12 08:41:29 | Score once, for the gate |
+
+The windows are half-open, as in U5. The groups, the population filter, and the late-capture rule are U5's. Groups are computed over all four splits at once, so a benign site whose first homepage capture came before `test2` has no capture in `test2`. Nothing deploys to the U4 droplet before `test2` ends. If a deploy or a full disk changes the captures before then, `test2` ends there. At U4's record sizes the week takes about 0.6 GB a day, so the free disk lasts past 2026-12-12 (an estimate, not a measurement).
+
+**What changes from U5's `event`.**
+
+- The benign side holds every benign capture of `train` and `val` that has decision points. That is the population, the not-found pages, and the pages that the population filter drops for a status, a redirect to another Tranco site, a short page, or a block page. The phish side is still the population phish, because the filter exists to keep dead and blocked phish pages out of it.
+- It fits on `train` and `val` together. Val picked U5's model, and the refit makes no new pick.
+- Its thresholds sit on `test`'s 18,062 population benign captures in 8,275 site groups, not on val's 5,605 in 2,566.
+- The rest is U5's frozen pick: stage-1 run `url_html`, boosted trees with U5's settings, the brand block, and the event features at `loaded` and `last`.
+
+`scripts/u6_refit.py fit` writes the refit to `runs/u6/refit/`. Its `score` and `report` commands score the refit next to U5's `stage1-at-load` and U5's `event`, which the report calls `u5-event`. Each model keeps its own shipped thresholds: U5's val thresholds for the two U5 models, and `test`'s for the refit.
+
+**Why every benign capture, not only the not-found pages.** The extension sees every page a user opens, error pages and challenge pages included. `prototypes/u6-extension/refit_calib.py` fit three benign sides and compared them with U5's `event` on `test`, each at thresholds set on `test`:
+
+| Benign side in training | Credential flagged at 1e-3 (of 94) | Not-found flagged at 1e-3 (of 10,015) | Other dropped benign flagged at 1e-3 (of 2,875) | Not-found and other dropped at 1e-2 |
+| --- | --- | --- | --- | --- |
+| U5's `event` (population, `train` only) | 60 | 324 | 317 | 1,392 and 1,078 |
+| Population, `train` and `val` | 65 | 396 | 401 | 1,345 and 1,069 |
+| Population and not-found pages | 72 | 7 | 1 | 61 and 35 |
+| Every benign capture (the pick) | 71 | 7 | 1 | 48 and 19 |
+
+- The not-found pages carry the fix. More data without them flags more not-found pages, not fewer.
+- The last two rows tie at 1e-3, and the pick flags fewer dropped pages at 1e-2.
+- The fix is not only the crawler's generated not-found paths, which the stage-1 score can read. U5's `event` flags 299 of the 1,796 benign homepages that answered with an error status, and the refit flags none of them. Those pages have real URLs.
+- U5's `event` spends its 1e-3 budget on thin pages. Its flagged population benign pages have a median of 14 KB of HTML, against 187 KB for all population benign pages. The refit scores such pages lower, so its threshold drops. It catches 11 credential phish that U5's `event` misses, and misses none that U5's `event` catches.
+
+**The refit on `test`.** `scripts/u6_refit.py fit` fit 2,149 population phish and 34,983 benign captures. The benign side is 20,561 population captures, 11,189 not-found pages, 2,244 status pages, 734 redirects to another Tranco site, 173 short pages, and 82 block pages. It reproduces the prototype's pick exactly, with 400 tree iterations as U5's `event` has. `runs/u6/refit/models.pkl` has SHA-256 `bc7e7084fd755f699ebe67512d460a5bd9d8ecdd4e00e60f82c8dd687ad95057`, which `select.json` records, and `score` refuses any other file. `report --split test --allow-test --labels runs/u5/labels-test.tsv` wrote `runs/u6/refit/report-test.md`. Every model's threshold below sits on `test`, so these numbers are in-sample for the refit's shipped threshold, and `test2` gives the clean number. The `stage1-at-load` and `u5-event` columns equal U5's test scores on all 39,597 captures.
+
+| Phish set | Model | TPR at FPR 1e-3 | TPR at FPR 1e-2 |
+| --- | --- | --- | --- |
+| Hand-labelled `credential`, 94 in 45 kit groups | `stage1-at-load` | 0.319 [0.112, 0.530] | 0.638 [0.444, 0.819] |
+| | `u5-event` | 0.638 [0.410, 0.847] | 0.936 [0.866, 0.980] |
+| | refit | 0.755 [0.518, 0.908] | 0.957 [0.895, 0.993] |
+| `credential` or `unsure`, 246 | `u5-event`, refit | 0.614, 0.703 | |
+| Feed labels, 2,767 | `u5-event`, refit | 0.591, 0.659 | 0.815, 0.838 |
+
+- On `credential` captures, the refit minus `u5-event` is +0.117 [+0.013, +0.291] at 1e-3 and +0.021 [+0.000, +0.056] at 1e-2. The refit minus `stage1-at-load` is +0.436 [+0.250, +0.667] at 1e-3.
+- At these thresholds the refit flags 7 of 10,015 not-found pages (U5's `event` 324) and 1 of 2,875 other dropped benign pages (317). At 1e-2 it flags 48 and 19 (1,392 and 1,078).
+
+**Parity of the refit.** `scripts/export_extension.py` now exports the refit, and `scripts/u6_parity.py --out runs/u6/parity-refit` replays the 100 val captures of U6's parity check through the extension's code. Every view field, event feature, and brand claim matches, the event risks are equal, and the `event` flags agree on 100 of 100 captures at both thresholds. The refit's risks differ from U5's on all 100 captures, by up to 11.9, so the check ran on the new model. The latency and traffic numbers above were measured with U5's model. The refit has the same 400 trees and the same inputs, so its latency should match (inferred, not measured), and the traffic check does not depend on the model.
+
+**The threshold finding is within sampling noise.** `prototypes/u6-extension/threshold_spread.py` draws benign site groups of `test` with replacement 2,000 times. Each time it sets a threshold on one draw and measures it on a second draw of the same pages, so nothing drifts between them. "Own FPR" is the threshold's FPR over all of `test`. "Another draw" is its FPR on a second draw of 8,275 groups, which is what one week of `test2` measures.
+
+| Threshold set on | Target | Own FPR, middle 95% | Another draw, middle 95% | Another draw at 0.00127 or more |
+| --- | --- | --- | --- | --- |
+| 2,566 groups (U5's val), U5's `event` | 1e-3 | 0.00039 to 0.00210 | 0.00033 to 0.00220 | 28% |
+| 8,275 groups (`test`), the refit | 1e-3 | 0.00055 to 0.00161 | 0.00039 to 0.00183 | 25% |
+| 2,566 groups, U5's `event` | 1e-2 | 0.00753 to 0.01312 | 0.00697 to 0.01356 | |
+| 8,275 groups, the refit | 1e-2 | 0.00842 to 0.01157 | 0.00779 to 0.01225 | |
+
+So U5's 0.00127 is no evidence of drift. A threshold set on val's groups reaches it or more 28% of the time with no drift at all. Setting the threshold on `test`'s groups narrows its own FPR at 1e-3 from 0.00039 to 0.00210 down to 0.00055 to 0.00161. One week still measures that FPR with wide error, so `test2` can show drift only above 0.00183.
+
+**Verified when** all three checks hold on `test2`.
+
+1. **Not-found pages.** At its shipped 1e-3 threshold, the refit flags at most 0.5% of benign not-found captures, and fewer than `u5-event` flags at its shipped 1e-3 threshold.
+2. **Thresholds.** At its shipped thresholds, the refit's FPR over population benign captures is at most 0.00183 for the 1e-3 target and at most 0.01225 for the 1e-2 target. These are the 97.5th percentiles in the table above, so a threshold that does not drift fails each check about one time in 40.
+3. **Credential phish.** On hand-labelled `credential` captures at `test2` FPR 1e-3, the refit minus `stage1-at-load` has a 95% interval above zero. The refit minus `u5-event` has a 95% interval whose lower end is above -0.10.
+
+The report also gives what U5's report gave: the TPR at the shipped thresholds, the `credential_or_unsure` bound, all population phish by feed label, the phish slices, the not-found and other dropped benign slices, and the flagged benign pages.
+
+**Labels.** `scripts/u5_labels.py sample --split test2 --allow-test --seed 4 --out runs/u6/refit/labels-test2` draws 800 population phish, 50 dropped phish, and 200 population benign captures, as seed 3 did for U5. Seeds 1 to 3 drew U4's and U5's sheets. Seven labellers take 150 cards each, on Codex `gpt-6.2-sol` at `xhigh`, as for U5's test. Each labeller opens only its `part-<k>.html` and `labels-part-<k>.tsv` and follows the sheet's instructions. The labels are committed before any model scores a `test2` capture. After the scoring, one labeller labels the benign pages that any of the three models flags at `test2` FPR 1e-3 (`--flagged runs/u6/refit/report-test2.json`, every other sample at 0).
+
+**Steps after `test2` ends.**
+
+1. Run `capture/deploy/ctl.sh u4 pull`. Check that the droplet still runs `cb54c75`, and that the summary shows captures of both classes on every day of the window.
+2. Run `scripts/u5_manifest.py --split test2 --out runs/u6/refit/manifest-test2.tsv`, and commit the manifest.
+3. Run `scripts/replay.py --split test2 --allow-test`.
+4. Draw, label, merge, and join the blind sheet (Labels, above), and commit the labels.
+5. Run `scripts/score_timelines.py --split test2 --allow-test`. Run `scripts/brand_check.py features data/timelines/test2.parquet` with the network down, as its docstring shows.
+6. Run `scripts/u5_manifest.py --split test2 --out runs/u6/refit/manifest-test2.tsv --check`. Then run `scripts/u6_refit.py score --split test2 --allow-test` and `scripts/u6_refit.py report --split test2 --allow-test --labels runs/u6/refit/labels-test2.tsv`, once each. The report is the one read of `test2` scores for the gate.
+7. Label the flagged benign pages blind, and write the result here.
+
+**What ships now.** `scripts/export_extension.py` exports the refit by default, and `--run runs/u5` exports U5's model. If `test2` fails check 1 or check 3, the extension goes back to U5's model. If it fails check 2, the threshold drifts beyond sampling noise, and the next step is to set the threshold again each week on the latest week's benign captures.
+
+**Reads of `test` scores after U5 closed.** These reads made the refit's choices and set its thresholds. They do not change U5's numbers, which stand as U5 reported them.
+
+- Reads 1 and 2: `refit_calib.py`, twice. The second run also saved its risks to a scratch file, which every later read uses.
+- Reads 3 to 5: `threshold_spread.py`, three times as it grew. The last run gives the table above.
+- Read 6: `u6_refit.py fit`, which set the refit's thresholds on `test`, and `u6_refit.py report --split test`, which wrote `runs/u6/refit/report-test.md`.
+
+No step above read a `test2` capture.
 
 ## Crypto scam units
 
