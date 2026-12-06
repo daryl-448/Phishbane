@@ -296,6 +296,22 @@ On feed labels, `event` minus `stage1-at-load` is +0.368 [+0.105, +0.501] at 1e-
 
 **The cost shows on not-found pages.** At the 1e-3 thresholds, `event` flags 122 of the 3,030 benign `notfound` captures on val (4.0%), against 20 to 26 for the other three models. These pages are outside the population, so the primary number does not see them, but an extension would. `event` also flags 15 of the 22 hand-labelled `not` population phish at 1e-3, such as parked and placeholder pages, against 4 for `stage1-at-load`. The likely cause is the feed labels. They call such pages phish, and `event` learns that a page that loads little is phish. The test report must give the `notfound` slice next to the primary number.
 
+### Test (2026-12-06)
+
+**Test labels.** Seed 3 drew 800 population phish, 50 dropped phish, and 200 population benign captures from the 40,570 test captures with decision points. Seven Codex labellers (`gpt-6.2-sol` at `xhigh`, val's brief) took 150 cards each, blind to class, feed, filter, and score. The labels were committed in e206af4, before any model scored a test capture.
+
+| Sample | `credential` | `scam` | `not` | `unsure` |
+| --- | --- | --- | --- | --- |
+| 800 population phish | 94 | 302 | 252 | 152 |
+| 50 dropped phish | 0 | 0 | 43 | 7 |
+| 200 population benign | 0 | 0 | 177 | 23 |
+
+- Only 94 of 800 population phish are `credential`, 11.8% with a Wilson 95% interval of 9.7% to 14.2%. On val it was 30 of 100, 22% to 40%. The sample doubled to 800 for a 30% share, so the primary number rests on 94 pages, and one model's TPR has an interval of about plus or minus 10 points, not 6. Counting `unsure` as `credential` gives 246 pages.
+- The feed mix does not explain the drop. OpenPhish gave 74 of val's 100 sampled phish and 506 of test's 800, and its `credential` share fell from 28 of 74 to 82 of 506. CERT Polska gave 5 `credential` of 219 and phishunt 7 of 75.
+- A Meta campaign explains part of it. The labellers' notes name Meta or Facebook on 135 of the 800 test phish (97 `scam`, 36 `unsure`, 2 `credential`), against 6 of val's 100. 80 of the 97 are account-appeal lures: a restriction or deletion notice and a form for names, emails, and phone numbers. Such kits usually ask for the password after that form is sent (inferred, not seen in the captures). The crawler never submits a form, so by the protocol's definition these pages are `scam`. Without the Meta pages, 92 of 665 are `credential` (13.8%). About 100 of the other `scam` notes name an investment or trading pitch.
+- The labellers do not explain it either. The seven parts hold 6 to 20 `credential` cards, which chance allows (chi-square 9.8 on 6 degrees of freedom). A fresh labeller with the same brief re-labelled the val sheet blind and found 28 `credential` of the same 100 phish, with 96% agreement. Every disagreement moved a card to `unsure`. `runs/u5/labels-val-relabel-cards.tsv` holds that sheet. So the labels repeat, and the test week's pages hold fewer credential phish. The re-label shares the labellers' model, so it shows the labels repeat, not that they are right.
+- The filter dropped no `credential` page among the 50 dropped phish, so its miss rate has a Wilson 95% upper bound of 7.1%.
+
 ## U6. Extension
 
 - [ ] An MV3 extension: a content script injects `instrument.js`, stage 1 runs as exported linear weights and tree node arrays in JavaScript, and the brand verifier runs on `@mediapipe/tasks-decision` over WebGPU. Check that WebGPU is available in the extension context.
