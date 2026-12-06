@@ -86,12 +86,12 @@ def scores(selection: u5.Selection, points: pl.DataFrame, captures: pl.DataFrame
     return mine.join(selection.risks(points.join(mine, on="task_id", how="semi")), on="task_id", maintain_order="left")
 
 
-def thresholds(scored: pl.DataFrame) -> dict:
+def thresholds(scored: pl.DataFrame, models: tuple[str, ...] = u5.MODELS) -> dict:
     """Each model's threshold at each of u5.FPRS on the population benign captures of scored, as
     scripts/evaluate.py sets it."""
     benign = scored.filter((pl.col("y") == 0) & pl.col("drop").is_null())
     out = {}
-    for model in u5.MODELS:
+    for model in models:
         risk = benign[model].to_numpy()
         out[model] = {}
         for fpr in u5.FPRS:

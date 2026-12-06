@@ -15,10 +15,10 @@ import score_timelines
 import u5_evaluate
 import u5_fit
 import u5_labels
+import u6_refit
 from antiphish import timeline as tl
 from antiphish import u5, views
 
-TRAIN, VAL = tl.SPLITS["train"], tl.SPLITS["val"]
 HOUR = 3_600_000.0
 
 
@@ -141,12 +141,12 @@ def test_identical_models_differ_by_exactly_zero():
 # An end-to-end fixture: timeline, stage-1, brand, tasks.sqlite, Tranco and PhreshPhish files for train and val.
 
 
-def timeline_row(task_id, point, y, kind, site, loaded_domain, task_domain, score, cred=0.0, html=20_000):
+def timeline_row(task_id, point, y, kind, site, loaded_domain, task_domain, score, cred=0.0, html=20_000, status=200):
     row = {f.name: None for f in tl.SCHEMA}
     row |= {
         "task_id": task_id, "point": point, "y": y, "source": "openphish" if y else "tranco", "kind": kind,
         "site": site, "split": "train", "outcome": "loaded", "pre_cutoff_inputs": 0, "last_trigger": "loaded",
-        "loaded_status": 200, "loaded_html_length": html, "loaded_title": "Welcome", "loaded_reg_domain": loaded_domain,
+        "loaded_status": status, "loaded_html_length": html, "loaded_title": "Welcome", "loaded_reg_domain": loaded_domain,
         "task_reg_domain": task_domain, "sha256": f"{task_id}:{point}", "url": f"https://{loaded_domain}/",
         "host": loaded_domain, "reg_domain": loaded_domain, "title": "Welcome", "text": "Hello " * 100,
         "dom_keys": [zlib.crc32(task_id.encode()) % 1000, 2000 + zlib.crc32(task_domain.encode()) % 1000], "dom_counts": [1, 1],
@@ -156,14 +156,16 @@ def timeline_row(task_id, point, y, kind, site, loaded_domain, task_domain, scor
     return row, score
 
 
-def write_world(tmp_path, rng):
-    """Train and val timelines with stage-1 and brand files. Phish score higher; one val homepage loads a train
-    homepage's domain, so its site is late and leaves val."""
+def write_world(tmp_path, rng, splits=("train", "val"), dropped=False):
+    """Timelines of splits with stage-1 and brand files. Phish score higher; each later split's homepage <split>-20
+    loads train-20's domain, so its site is late and leaves the split. With dropped, each split also holds a benign
+    homepage and a phish that the population filter drops for a 503 status."""
     timelines, captures = tmp_path / "timelines", tmp_path / "captures"
     timelines.mkdir()
     captures.mkdir()
     starts = {}
-    for split, (lo, _) in [("train", TRAIN), ("val", VAL)]:
+    for split in splits:
+        lo = tl.SPLITS[split][0]
         rows, scores = [], []
         for i in range(60):
             y = int(i < 15)
@@ -174,6 +176,13 @@ def write_world(tmp_path, rng):
             base = 2.0 * y + rng.normal()
             for point, bump in (("loaded", 0.0), ("last", rng.normal() * 0.1)):
                 row, score = timeline_row(task_id, point, y, kind, site, domain, domain, base + bump, cred=float(y and i % 2))
+                rows.append(row)
+                scores.append(score)
+        for task_id, y in [(f"{split}-503", 0), (f"{split}-p503", 1)] if dropped else []:
+            starts[task_id] = lo + 3 * HOUR
+            for point in ("loaded", "last"):
+                row, score = timeline_row(task_id, point, y, ("home", "feed")[y], task_id, f"{task_id}.example",
+                                          f"{task_id}.example", 2.0 * y + rng.normal(), status=503)
                 rows.append(row)
                 scores.append(score)
         not_found = f"{split}-nf"
@@ -271,6 +280,7 @@ HELD_OUT_CLIS = {
     "u5_labels": lambda split, missing: u5_labels.main(["sample", "--split", split, "--seed", "1", "--out", missing,
                                                         "--timelines", missing]),
     "u5_evaluate": lambda split, missing: u5_evaluate.main(["--split", split, "--runs", missing]),
+    "u6_refit report": lambda split, missing: u6_refit.main(["report", "--split", split, "--out", missing, "--u5", missing]),
 }
 
 
