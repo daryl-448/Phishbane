@@ -310,7 +310,31 @@ On feed labels, `event` minus `stage1-at-load` is +0.368 [+0.105, +0.501] at 1e-
 - The feed mix does not explain the drop. OpenPhish gave 74 of val's 100 sampled phish and 506 of test's 800, and its `credential` share fell from 28 of 74 to 82 of 506. CERT Polska gave 5 `credential` of 219 and phishunt 7 of 75.
 - A Meta campaign explains part of it. The labellers' notes name Meta or Facebook on 135 of the 800 test phish (97 `scam`, 36 `unsure`, 2 `credential`), against 6 of val's 100. 80 of the 97 are account-appeal lures: a restriction or deletion notice and a form for names, emails, and phone numbers. Such kits usually ask for the password after that form is sent (inferred, not seen in the captures). The crawler never submits a form, so by the protocol's definition these pages are `scam`. Without the Meta pages, 92 of 665 are `credential` (13.8%). About 100 of the other `scam` notes name an investment or trading pitch.
 - The labellers do not explain it either. The seven parts hold 6 to 20 `credential` cards, which chance allows (chi-square 9.8 on 6 degrees of freedom). A fresh labeller with the same brief re-labelled the val sheet blind and found 28 `credential` of the same 100 phish, with 96% agreement. Every disagreement moved a card to `unsure`. `runs/u5/labels-val-relabel-cards.tsv` holds that sheet. So the labels repeat, and the test week's pages hold fewer credential phish. The re-label shares the labellers' model, so it shows the labels repeat, not that they are right.
-- The filter dropped no `credential` page among the 50 dropped phish, so its miss rate has a Wilson 95% upper bound of 7.1%.
+- None of the 50 dropped phish is `credential`, so at most 7.1% of the phish the filter drops are credential pages (Wilson 95% upper bound).
+
+**The gate's number.** `scripts/u5_fit.py --split test --allow-test` scored test with `runs/u5/models.pkl` at its frozen SHA-256, and `scripts/u5_evaluate.py --split test --allow-test --labels runs/u5/labels-test.tsv` ran once, at 2026-12-06 09:02:48 UTC. `runs/u5/report-test.md` holds every number below. The benign side is 18,062 population benign captures in 8,275 site groups. At FPR 1e-3, 18 benign captures sit above each model's threshold, from 16 to 18 site groups. The phish are the 94 hand-labelled `credential` captures, in 45 kit groups.
+
+| Model | TPR at test FPR 1e-3 | TPR at test FPR 1e-2 | At the val 1e-3 threshold: TPR, FPR |
+| --- | --- | --- | --- |
+| `stage1-at-load` | 0.319 [0.112, 0.530] | 0.638 [0.444, 0.819] | 0.255, 0.00050 |
+| `static-at-load` | 0.340 [0.152, 0.520] | 0.691 [0.538, 0.829] | 0.277, 0.00072 |
+| `static-timeline` | 0.351 [0.173, 0.567] | 0.638 [0.448, 0.807] | 0.330, 0.00072 |
+| `event` | 0.638 [0.410, 0.847] | 0.936 [0.866, 0.980] | 0.681, 0.00127 |
+
+- `event` minus `stage1-at-load` is +0.319 [+0.165, +0.544] at FPR 1e-3 and +0.298 [+0.111, +0.500] at 1e-2. Both intervals sit above zero. This is the answer to the research question on U4's captures: replaying the timeline with event features catches about twice as many credential phish before the first keystroke as stage 1 on the first HTML snapshot, at the same benign FPR.
+- The gain comes from the event features, not from fitting on captures or from the later snapshot. `event` minus `static-timeline` is +0.287 [+0.127, +0.479] at 1e-3, and `static-timeline` minus `static-at-load` is +0.011 [-0.043, +0.107].
+- Counting `unsure` as `credential` (246 captures, 111 kit groups), `event` catches 0.614 and `stage1-at-load` 0.358 at 1e-3, a difference of +0.256 [+0.132, +0.382]. On all 2,767 population phish by feed label, in 750 kit groups, the difference is +0.257 [+0.133, +0.360].
+- On the 32 `credential` captures whose kit group holds no train or val phish, `event` catches 0.625 and `stage1-at-load` 0.281 at 1e-3. On the 861 feed phish of unseen kits, they catch 0.312 and 0.188.
+- A shipped threshold drifts. At its val 1e-3 threshold, `event` reaches a test FPR of 0.00127, 27% over its target, while `stage1-at-load` reaches 0.00050.
+
+**What the number does not say.**
+- 94 pages in 45 kit groups give wide intervals. `event`'s TPR at 1e-3 could be anywhere from 0.41 to 0.85.
+- FPR 1e-3 here means 18 of U4's benign homepages, deep links, and sign-in pages, not an everyday-browsing rate.
+- `event` flags pages that look dead as well as live phish. At the 1e-3 thresholds it flags 324 of the 10,015 benign `notfound` captures (3.2%), against 233 for `stage1-at-load`, 105 for `static-at-load`, and 85 for `static-timeline`. At 1e-2 it flags 1,392 (13.9%). An extension would see these pages, so a shipped `event` model needs not-found pages in its benign training set.
+- The same shows on hand-labelled phish. At 1e-3, `event` flags 158 of the 252 population phish labelled `not`, such as parked and placeholder pages, against 67 for `stage1-at-load`. It flags 167 of 302 `scam` and 91 of 152 `unsure`. So `event` roughly doubles stage 1's flags on every kind of feed page, live or not. `prototypes/u5-event-risk/labelled_flags.py` gave these counts, the second and last read of test scores.
+- One model family labelled every card. The re-label of val shows the labels repeat, not that they are right.
+
+**Reads of test scores.** 1: `u5_evaluate.py` at 09:02:48 UTC. 2: `labelled_flags.py`, which counts flags by hand label at the test thresholds. Nothing was chosen after either read.
 
 ## U6. Extension
 
