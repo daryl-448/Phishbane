@@ -72,6 +72,26 @@ def test_summary_counts_days_and_gaps(tmp_path):
     assert s["phish_listing_to_capture_s"]["median"] == 60
 
 
+def test_summary_counts_the_registered_domains_of_crypto_list_homepages_and_those_whose_homepage_loaded(tmp_path):
+    for task_id, url, source, kind, outcome in [
+        ("a1", "https://www.alpha.xyz/", "defillama", "home", "nav_error"),
+        ("a2", "https://app.alpha.xyz/", "defillama", "home", "loaded"),
+        ("b", "https://beta.co.uk/", "esma_casps", "home", "timeout"),
+        ("c1", "https://gamma.io/", "coingecko", "home", "loaded"),
+        ("c2", "https://www.gamma.io/", "esma_casps", "home", "loaded"),
+        ("d", "https://delta.xyz/docs", "defillama", "deep", "loaded"),
+        ("e", "https://epsilon.com/", "tranco", "home", "loaded"),
+    ]:
+        rec = record(task_id, "benign", [])
+        rec["task"] |= {"url": url, "source": source, "sources": [source], "kind": kind}
+        write(tmp_path, rec | {"outcome": outcome})
+    scam = record("f", "phish", [])
+    scam["task"] |= {"url": "https://zeta.xyz/", "source": "metamask", "sources": ["metamask"]}
+    write(tmp_path, scam)
+    # alpha.xyz loaded on its second homepage, and beta.co.uk never loaded.
+    assert cr.summary(tmp_path)["crypto_sites"] == {"domains": 3, "loaded": 2}
+
+
 def test_sample_is_seeded_and_checks_roll_up(tmp_path):
     for i in range(6):
         write(tmp_path, record(f"p{i}", "phish", [page(1, "doc_start")]))
@@ -255,6 +275,62 @@ def test_holdings_are_complete_once_the_pull_holds_a_capture_that_started_at_the
     write(tmp_path, wallet_record("after", "benign", False, [], started=start + 24 * hour))
     report = cr.holdings(tmp_path)
     assert (report["complete"], report["pick"], report["arms"]["benign"]["empty"]["captures"]) == (True, "fake", 1)
+
+
+WEEK = {"start": "2026-11-29T22:33:11+00:00", "end": "2026-12-06T22:33:11+00:00"}
+
+
+def test_holdings_and_funnel_keep_the_captures_that_started_in_a_window_given_by_its_start_and_end(tmp_path):
+    since, until = cr.epoch_ms("2026-11-29T22:33:11Z"), cr.epoch_ms("2026-12-06T22:33:11Z")
+    for task_id, fake, started in [("before", False, since - 1), ("first", False, since),
+                                   ("midweek", True, since + 80 * 3_600_000), ("edge", False, until - 1)]:
+        write(tmp_path, wallet_record(task_id, "phish", fake, ["eth_sendTransaction"], started=started))
+    for report_of in (cr.holdings, cr.funnel):
+        report = report_of(tmp_path, (since, until))
+        arms = report["arms"]["phish"]
+        assert (report["window"], report["complete"]) == (WEEK, False)
+        assert {arm: (a["captures"], a["reached"]) for arm, a in arms.items()} == {"empty": (2, 2), "fake": (1, 1)}
+    write(tmp_path, wallet_record("after", "phish", False, ["eth_sendTransaction"], started=until))
+    for report_of in (cr.holdings, cr.funnel):
+        report = report_of(tmp_path, (since, until))
+        assert (report["complete"], report["arms"]["phish"]["empty"]["captures"]) == (True, 2)
+    # Without a window, the pilot's 24 h from the first capture, which holds before and first.
+    assert cr.holdings(tmp_path)["arms"]["phish"]["empty"]["captures"] == 2
+    assert cr.holdings(tmp_path)["window"]["start"] == "2026-11-29T22:33:10.999000+00:00"
+
+
+def test_holdings_and_funnel_take_since_and_until_together_on_the_command_line(tmp_path, monkeypatch, capsys):
+    write(tmp_path, wallet_record("in", "phish", False, [], started=cr.epoch_ms("2026-12-01T00:00:00Z")))
+    for cmd in ("holdings", "funnel"):
+        args = ["capture_review.py", cmd, "--root", str(tmp_path), "--since", "2026-11-29T22:33:11Z"]
+        monkeypatch.setattr("sys.argv", [*args, "--until", "2026-12-06T22:33:11Z"])
+        cr.main()
+        report = json.loads(capsys.readouterr().out)
+        assert (report["window"], report["arms"]["phish"]["empty"]["captures"]) == (WEEK, 1)
+        monkeypatch.setattr("sys.argv", args)
+        with pytest.raises(SystemExit):
+            cr.main()
+        assert "--until" in capsys.readouterr().err
+
+
+def test_holdings_give_the_reaching_share_of_both_arms_by_source_and_over_the_drainer_feeds(tmp_path):
+    for task_id, source, fake, reaches in [
+        ("cp1", "chainpatrol", True, True), ("cp2", "chainpatrol", False, True), ("cp3", "chainpatrol", False, False),
+        ("cp4", "chainpatrol", True, False), ("pd1", "phishdestroy", False, False), ("pd2", "phishdestroy", True, False),
+        ("esma", "esma_ncasp", False, True), ("dapp", "defillama", True, True),
+    ]:
+        label = "benign" if source == "defillama" else "phish"
+        rec = wallet_record(task_id, label, fake, ["eth_sendTransaction"] if reaches else [], outcome="timeout")
+        rec["task"] |= {"source": source, "sources": [source]}
+        write(tmp_path, rec)
+    both = cr.holdings(tmp_path)["phish_both_arms"]
+    assert {s: (r["captures"], r["reached"], r["share"]) for s, r in both["by_source"].items()} == {
+        "chainpatrol": (4, 2, 0.5), "esma_ncasp": (1, 1, 1.0), "phishdestroy": (2, 0, 0.0)}
+    assert both["by_source"]["chainpatrol"]["wilson95"] == pytest.approx((0.1500, 0.8500), abs=1e-4)
+    # ESMA's register lists firms that lack a licence, not drainers, so it stays out of the drainer feeds' share.
+    drainer = both["drainer_feeds"]
+    assert (drainer["captures"], drainer["reached"], drainer["share"]) == (6, 2, 1 / 3)
+    assert drainer["wilson95"] == pytest.approx((0.0968, 0.7000), abs=1e-4)
 
 
 def test_holdings_pass_over_page_events_a_page_could_forge_without_a_type_a_source_or_a_method_name(tmp_path):

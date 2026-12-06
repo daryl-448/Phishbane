@@ -3,20 +3,23 @@
     uv run python scripts/capture_review.py summary [--root data/captures] [--since 2026-11-21T08:41:29Z] [--until ...]
     uv run python scripts/capture_review.py sample --seed 4 --since 2026-11-21T08:41:29Z [--until ...] [--n 25] [--out runs/capture-review] [--benign defillama,esma_casps]
     uv run python scripts/capture_review.py checks runs/capture-review/seed-4/checks.tsv
-    uv run python scripts/capture_review.py holdings --root data/captures-c5/pilot
-    uv run python scripts/capture_review.py funnel --root data/captures-c5/pilot
+    uv run python scripts/capture_review.py holdings --root data/captures-c5/pilot [--since 2026-11-29T22:33:11Z --until 2026-12-06T22:33:11Z]
+    uv run python scripts/capture_review.py funnel --root data/captures-c5/pilot [--since ... --until ...]
 
-`summary` prints counts by class, kind, and outcome, captures per UTC day, the longest gap between captures, and
-the delay from the first feed listing to the capture. `sample` draws n phish and n benign captures, runs the checks
+`summary` prints counts by class, kind, and outcome, and by source, captures per UTC day, the longest gap between
+captures, the delay from the poll that queued a phish URL to its capture, and the registered domains of the crypto
+lists' homepages that it captured. `sample` draws n phish and n benign captures, runs the checks
 that need no eyes, and writes `sheet.html` and `checks.tsv` for the rest. `--benign` keeps the benign draw to the
 captures whose task came from the named lists, as C5's check 2 needs. Records of capture protocol version 2 get C5's
 sheet, which adds the wallet checks and the hand-checked threat class. `checks` reads a filled `checks.tsv` and
 reports each column, with a Wilson interval for the share of phish that show a live phishing page. `--since` and
 `--until` keep captures that started at or after one UTC time and before another. The U4 week runs from
 2026-11-21T08:41:29Z to 2026-11-28T08:41:29Z (docs/PLAN.md, U4). `holdings` applies the C5 pilot's rule for the stub
-wallet's holdings mode to a pull folder (docs/PLAN.md, C5). `funnel` counts, per label and arm over the same window,
-the captures that reach each step from a wallet probe to a reaching request, and lists the phish pages' leading
-titles and response sites. It describes the pull and decides nothing.
+wallet's holdings mode to a pull folder (docs/PLAN.md, C5), and gives the share of scam captures that reach a
+transaction or typed-data request over both arms, by source and over the drainer feeds. `funnel` counts, per label and
+arm over the same window, the captures that reach each step from a wallet probe to a reaching request, and lists the
+phish pages' leading titles and response sites. It describes the pull and decides nothing. Both read the pilot's 24 h
+from the first capture, or with `--since` and `--until` together, the captures that started in that window.
 """
 
 import argparse
@@ -67,6 +70,7 @@ def light(rec: dict) -> dict:
         "label": task["label"],
         "kind": task["kind"],
         "source": task["source"],
+        "url": task["url"],
         "outcome": rec["outcome"],
         "started_at": rec["started_at"],
         "finished_at": rec["finished_at"],
@@ -88,10 +92,20 @@ def first_start(root: Path) -> float | None:
     return min(read(p)["started_at"] for p in paths if p.parent == paths[0].parent) if paths else None
 
 
+# The benign lists of legitimate crypto homepages (docs/DESIGN.md, the record's `source`). Tranco is not one.
+CRYPTO_LISTS = frozenset({"defillama", "coingecko", "esma_casps"})
+
+
 def summary(root: Path, since: float = 0.0, until: float = math.inf) -> dict:
+    """`crypto_sites` counts the registered domains of the benign homepage tasks from CRYPTO_LISTS, and those with a
+    homepage capture that loaded. A phish capture's delay runs from its task's listed_at, the poll that first queued its
+    URL. A feed that queues only new entries queues nothing from its first snapshot, so a URL that it listed before
+    then, and that another feed queued later, counts from that later poll."""
     rows = [light(read(p)) for p in capture_paths(root, since, until)]
     if not rows:
         return {"captures": 0}
+    homes = [(reg_domain(url_host(r["url"])), r["outcome"]) for r in rows
+             if r["label"] == "benign" and r["kind"] == "home" and r["source"] in CRYPTO_LISTS]
     ends = sorted(r["finished_at"] for r in rows)
     gaps = [(b - a) / 1000 for a, b in zip(ends, ends[1:])]
     phish_delays = [r["delay_s"] for r in rows if r["label"] == "phish"]
@@ -104,6 +118,7 @@ def summary(root: Path, since: float = 0.0, until: float = math.inf) -> dict:
             " ".join(k): n for k, n in sorted(Counter((r["label"], r["kind"], r["outcome"]) for r in rows).items())
         },
         "by_source": dict(sorted(Counter((r["source"]) for r in rows).items())),
+        "crypto_sites": {"domains": len({d for d, _ in homes}), "loaded": len({d for d, o in homes if o == "loaded"})},
         "per_day": {d: dict(c) for d, c in sorted(per_day.items())},
         "first": datetime.fromtimestamp(ends[0] / 1000, UTC).isoformat(),
         "last": datetime.fromtimestamp(ends[-1] / 1000, UTC).isoformat(),
@@ -295,13 +310,21 @@ def groups(key_sets: list[set[str]]) -> int:
 
 
 PILOT_MS = 24 * 3_600_000
+# The pilot's scam feeds, which C5's check 3 calls the drainer feeds. The week adds esma_ncasp, ESMA's register of
+# firms that offer crypto services without a licence.
+DRAINER_FEEDS = frozenset({"metamask", "seal_domain", "seal_url", "phishdestroy", "chainpatrol"})
 
 
-def pilot_window(root: Path) -> tuple[dict | None, bool, list[Path]]:
-    start = first_start(root)
-    if start is None:
-        return None, False, []
-    end = start + PILOT_MS
+def report_window(root: Path, span: tuple[float, float] | None = None) -> tuple[dict | None, bool, list[Path]]:
+    """The window from span's start to its end, in epoch ms, or without span the pilot's 24 h from the first capture.
+    Also whether the pull holds a capture that started at or after the window's end, and the captures that started in
+    the window."""
+    if span is None:
+        start = first_start(root)
+        if start is None:
+            return None, False, []
+        span = (start, start + PILOT_MS)
+    start, end = span
     return {"start": iso(start), "end": iso(end)}, bool(capture_paths(root, end)), capture_paths(root, start, end)
 
 
@@ -309,14 +332,15 @@ def label_arm(rec: dict) -> tuple[str, str]:
     return rec["task"]["label"], "fake" if rec["crawler"]["wallet"]["fake_holdings"] else "empty"
 
 
-def holdings(root: Path) -> dict:
-    """The C5 pilot's rule for the holdings mode, fixed before the pilot, over the captures that started in the 24 h
-    from the first capture. Per label and arm, the arm being the record's crawler.wallet.fake_holdings: the captures
-    by source, which a task has before its arm acts and so are the balance check, the captures by outcome, and those
-    that reach a transaction or typed-data request, with the share of the arm's captures that reach and its Wilson
-    interval. Every capture counts whatever its outcome, because the crawler sets `loaded` only at the end of its
-    steps, so a drainer that times out during the claim step would otherwise drop out. One kit on many domains would
-    count once per domain, so each phish arm also counts its reaching captures by drainer address: the captures that
+def holdings(root: Path, span: tuple[float, float] | None = None) -> dict:
+    """The C5 pilot's rule for the holdings mode, fixed before the pilot, over the captures in report_window, by default
+    those that started in the 24 h from the first capture. Per label and arm, the arm being the record's
+    crawler.wallet.fake_holdings: the captures by source, which a task has before its arm acts and so are the balance
+    check, the captures by outcome, and those that reach a transaction or typed-data request, with the share of the
+    arm's captures that reach and its Wilson interval. Every capture counts whatever its outcome, because the crawler
+    sets `loaded` only at the end of its steps, so a drainer that times out during the claim step would otherwise drop
+    out. One kit on many domains would count once per domain, so each phish arm also counts its reaching captures by
+    drainer address: the captures that
     share a key of drainer_keys, directly or through other captures, are one group. `reached_by_address` is the arm's
     number of groups, with its Wilson interval over the same captures. For phish, fake - empty of both counts, each
     with Newcombe's interval, and the pick: fake when both intervals are above zero, empty when both are below, and
@@ -324,11 +348,13 @@ def holdings(root: Path) -> dict:
     distinct string values of REQUEST_FIELDS in its reaching requests, so that what joins a group shows.
     `stub_reached` counts the captures in which a reaching method reached the stub, including calls the hook missed.
     It describes an arm and is not part of the rule. `complete` is true once the pull holds a capture that started at
-    or after the window's end, so a pick from a window still running says so."""
-    window, complete, paths = pilot_window(root)
+    or after the window's end, so a pick from a window still running says so. `phish_both_arms` gives C5's check 3,
+    over both arms together: the scam captures and those that reach, with the share and its Wilson interval, of each
+    source and of DRAINER_FEEDS together. A capture counts under its task's `source`, the feed that queued it first."""
+    window, complete, paths = report_window(root, span)
     tally = {label: {arm: {"sources": Counter(), "outcomes": Counter(), "reached": 0, "stub_reached": 0}
                      for arm in ("empty", "fake")} for label in ("phish", "benign")}
-    reaching, keys = [], {"empty": [], "fake": []}
+    reaching, keys, reached_by_source = [], {"empty": [], "fake": []}, Counter()
     for p in paths:
         rec = read(p)
         label, arm = label_arm(rec)
@@ -338,6 +364,7 @@ def holdings(root: Path) -> dict:
         if methods := reach_methods(rec):
             c["reached"] += 1
             if label == "phish":
+                reached_by_source[rec["task"]["source"]] += 1
                 url, requests = rec["task"]["url"], reaching_events(rec)
                 domain = reg_domain(url_host(url))
                 keys[arm].append(drainer_keys(requests, domain))
@@ -354,10 +381,19 @@ def holdings(root: Path) -> dict:
                 "reached": c["reached"], "share": c["reached"] / n if n else None, "wilson95": wilson(c["reached"], n),
                 "stub_reached": c["stub_reached"]}
 
+    def share(n: int, k: int) -> dict:
+        return {"captures": n, "reached": k, "share": k / n if n else None, "wilson95": wilson(k, n)}
+
+    sources = tally["phish"]["empty"]["sources"] + tally["phish"]["fake"]["sources"]
+    drainer = [s for s in sources if s in DRAINER_FEEDS]
     report = {
         "window": window,
         "complete": complete,
         "arms": {label: {arm: arm_report(c) for arm, c in arms.items()} for label, arms in tally.items()},
+        "phish_both_arms": {
+            "drainer_feeds": share(sum(sources[s] for s in drainer), sum(reached_by_source[s] for s in drainer)),
+            "by_source": {s: share(n, reached_by_source[s]) for s, n in sorted(sources.items())},
+        },
         "phish_fake_minus_empty": None,
         "phish_fake_minus_empty_by_address": None,
         "pick": "split",
@@ -405,7 +441,7 @@ FUNNEL_STEPS = {
 }
 
 
-def funnel(root: Path) -> dict:
+def funnel(root: Path, span: tuple[float, float] | None = None) -> dict:
     """How far the captures in holdings' window went toward a wallet request, per label and arm: the captures, their
     outcomes, the captures with an event of each step of FUNNEL_STEPS, and those that reach a transaction or
     typed-data request, as holdings counts them. A capture counts at every step it shows, so a page that asks the
@@ -413,7 +449,7 @@ def funnel(root: Path) -> dict:
     and its `_failed` step those with a click that Playwright reported as failed. `phish_pages` covers the phish captures
     that did not end in nav_error: the 15 commonest pairs of response status and the title of the first snapshot, cut to
     60 characters, and the 15 commonest registered domains of the response's URL, or else the task's."""
-    window, complete, paths = pilot_window(root)
+    window, complete, paths = report_window(root, span)
     tally = {label: {arm: {"captures": 0, "outcomes": Counter(), **dict.fromkeys([*FUNNEL_STEPS, "reached"], 0)}
                      for arm in ("empty", "fake")} for label in ("phish", "benign")}
     titles, sites = Counter(), Counter()
@@ -556,19 +592,21 @@ def main() -> None:
                    help="comma-separated benign lists to draw from, such as defillama,esma_casps; default every list")
     c = sub.add_parser("checks")
     c.add_argument("tsv", type=Path)
-    h = sub.add_parser("holdings")
-    h.add_argument("--root", type=Path, required=True)
-    f = sub.add_parser("funnel")
-    f.add_argument("--root", type=Path, required=True)
+    for name in ("holdings", "funnel"):
+        h = sub.add_parser(name)
+        h.add_argument("--root", type=Path, required=True)
+        h.add_argument("--since", type=epoch_ms, help="with --until, the window's start; default the first capture")
+        h.add_argument("--until", type=epoch_ms, help="with --since, the window's end; default 24 h after the start")
     args = ap.parse_args()
     if args.cmd == "summary":
         print(json.dumps(summary(args.root, args.since, args.until), indent=1))
     elif args.cmd == "sample":
         print(sample(args.root, args.seed, args.n, args.out, args.since, args.until, args.benign))
-    elif args.cmd == "holdings":
-        print(json.dumps(holdings(args.root), indent=1))
-    elif args.cmd == "funnel":
-        print(json.dumps(funnel(args.root), indent=1))
+    elif args.cmd in ("holdings", "funnel"):
+        if (args.since is None) != (args.until is None):
+            ap.error("give --since and --until together")
+        span = None if args.since is None else (args.since, args.until)
+        print(json.dumps({"holdings": holdings, "funnel": funnel}[args.cmd](args.root, span), indent=1))
     else:
         print(json.dumps(checks(args.tsv), indent=1))
 
