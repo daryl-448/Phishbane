@@ -24,7 +24,7 @@ PY = (
     " /opt/anti-phish/venv/bin/python -m livecapture"
 )
 KEY = "fake-key-0123"
-U5_TEST_END = datetime.fromisoformat("2026-12-05T08:41:29Z")
+TEST2_END = datetime.fromisoformat("2026-12-12T08:41:29Z")  # timeline.SPLITS["test2"]
 TARGET_VARS = ("CTL_HOST", "CTL_PULL", "CTL_FROZEN_UNTIL", "LIVECAPTURE_DATA", "LIVECAPTURE_ARGS")
 SHIM = """#!{python}
 import json, os, sys
@@ -129,11 +129,11 @@ def test_no_target_value_holds_a_variable_or_an_empty_quoted_argument():
         assert not re.search(r"""(^|[\s=])(""|'')(\s|$)""", target_env(target)["LIVECAPTURE_ARGS"]), target.name
 
 
-def test_targets_on_u4s_host_stay_frozen_until_u5s_test_window_ends_and_no_host_runs_two_on_one_data_folder():
+def test_targets_on_u4s_host_stay_frozen_until_test2_ends_and_no_host_runs_two_on_one_data_folder():
     targets = {t.stem: target_env(t) for t in DEPLOY.glob("*.env")}
     for name, env in targets.items():
         if env["CTL_HOST"] == U4:
-            assert "CTL_FROZEN_UNTIL" in env and datetime.fromisoformat(env["CTL_FROZEN_UNTIL"]) >= U5_TEST_END, name
+            assert "CTL_FROZEN_UNTIL" in env and datetime.fromisoformat(env["CTL_FROZEN_UNTIL"]) >= TEST2_END, name
     shared = Counter((env["CTL_HOST"], env["LIVECAPTURE_DATA"]) for env in targets.values())
     assert [pair for pair, n in shared.items() if n > 1] == []
 
@@ -158,11 +158,11 @@ def test_setup_makes_apt_wait_for_the_dpkg_lock_before_its_first_apt_call():
 
 def test_u4_deploy_refuses_before_its_time_and_runs_after_it(ctl):
     u4 = ctl.host["u4"]
-    out, calls = ctl.run("u4", "deploy", now="2026-12-05T08:41:28Z")
-    assert out.returncode == 1 and "2026-12-05T08:41:29Z" in out.stderr
+    out, calls = ctl.run("u4", "deploy", now="2026-12-12T08:41:28Z")
+    assert out.returncode == 1 and "2026-12-12T08:41:29Z" in out.stderr
     assert calls == [] and not ctl.version.exists()
 
-    out, calls = ctl.run("u4", "deploy", now="2026-12-05T08:41:29Z")
+    out, calls = ctl.run("u4", "deploy", now="2026-12-12T08:41:29Z")
     assert out.returncode == 0, out.stderr
     assert ctl.version.exists()
     ssh = [c["argv"] for c in calls if c["cmd"] == "ssh"]
@@ -174,10 +174,10 @@ def test_u4_deploy_refuses_before_its_time_and_runs_after_it(ctl):
 
 def test_u4_once_refuses_before_its_time_and_runs_after_it(ctl):
     u4 = ctl.host["u4"]
-    out, calls = ctl.run("u4", "once", "https://a.test/", "phish", now="2026-12-05T08:41:28Z")
-    assert out.returncode == 1 and "2026-12-05T08:41:29Z" in out.stderr and calls == []
+    out, calls = ctl.run("u4", "once", "https://a.test/", "phish", now="2026-12-12T08:41:28Z")
+    assert out.returncode == 1 and "2026-12-12T08:41:29Z" in out.stderr and calls == []
 
-    out, calls = ctl.run("u4", "once", "https://a.test/", "phish", now="2026-12-05T08:41:29Z")
+    out, calls = ctl.run("u4", "once", "https://a.test/", "phish", now="2026-12-12T08:41:29Z")
     assert out.returncode == 0, out.stderr
     smoke = "/var/lib/livecapture/smoke"
     assert [(c["cmd"], c["argv"]) for c in calls] == [
@@ -295,13 +295,13 @@ def test_a_deploy_uploads_the_tranco_list_only_to_a_target_that_reads_it(ctl):
     out, calls = ctl.run("c5-pilot", "deploy", now="2026-12-14T00:00:00Z", env=no_files)
     assert out.returncode == 0 and uploads(calls) == []
 
-    out, calls = ctl.run("u4", "deploy", now="2026-12-05T08:41:29Z", env=no_files)
+    out, calls = ctl.run("u4", "deploy", now="2026-12-12T08:41:29Z", env=no_files)
     assert out.returncode == 0, out.stderr
     assert [(c["argv"], c["stdin"]) for c in uploads(calls)] == [
         ([u4, "test", "-f", "/srv/capture/feeds/tranco/GQ9JK.csv"], ""),
         ([u4, "cat >/opt/anti-phish/capture/deploy/tranco-GQ9JK.csv"], "1,a.test\n2,b.test\n"),
     ]
-    out, calls = ctl.run("u4", "deploy", now="2026-12-05T08:41:29Z")
+    out, calls = ctl.run("u4", "deploy", now="2026-12-12T08:41:29Z")
     assert out.returncode == 0 and [c["argv"][1:] for c in uploads(calls)] == [["test", "-f", "/srv/capture/feeds/tranco/GQ9JK.csv"]]
 
     # The week reads Tranco among three benign lists and polls ChainPatrol, so it gets both the list and the key.

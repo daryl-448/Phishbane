@@ -77,6 +77,12 @@ def test_score_refuses_test2_without_allow_test_select_json_or_the_frozen_models
     scores = pl.read_parquet(out / "scores-test2.parquet")
     assert scores.columns == [*u5_fit.CAPTURE, *u6_refit.COMPARED] and scores.height == 62
     assert scores.select(pl.col(u6_refit.COMPARED).is_null().any()).row(0) == (False,) * 3
+    with pytest.raises(SystemExit, match="once"):
+        u6_refit.main([*score, "--allow-test", *run])
+    report = ["report", "--split", "test2", "--allow-test", *run]
+    u6_refit.main(report)
+    with pytest.raises(SystemExit, match="once"):
+        u6_refit.main(report)
 
 
 def test_report_compares_the_refit_with_u5_on_calib(tmp_path):

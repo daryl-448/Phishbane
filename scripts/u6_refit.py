@@ -21,7 +21,8 @@ exists, and when either models.pkl is not the file select.json names. A scores f
 
 `report` compares COMPARED on one split with scripts/u5_evaluate.py, each model at the thresholds it ships with (U5's
 from val, the refit's from CALIB), and writes <out>/report-<split>.json and <out>/report-<split>.md. `score` and
-`report` take only splits in timeline.HELD_OUT, so both need --allow-test.
+`report` take only splits in timeline.HELD_OUT, so both need --allow-test. The protocol scores a held-out week once, so
+neither overwrites that week's scores or report.
 """
 
 import argparse
@@ -128,13 +129,18 @@ def score(args) -> None:
     frozen, _ = frozen_u5(args.u5)
     with (args.out / "models.pkl").open("rb") as f:
         refit = pickle.load(f).models["event"]
-    captures, points = read(args, [*FIT, CALIB, args.split], [args.split])
     out = args.out / f"scores-{args.split}.parquet"
+    if out.exists():
+        sys.exit(f"refusing --split {args.split}: {out} exists, and the protocol scores {args.split} once")
+    captures, points = read(args, [*FIT, CALIB, args.split], [args.split])
     u5_fit.write(scores(frozen, refit, points, captures, args.split), out)
     print(f"wrote {out} with the refit of {path}")
 
 
 def report(args) -> None:
+    if args.split != CALIB and (args.out / f"report-{args.split}.json").exists():
+        sys.exit(f"refusing --split {args.split}: {args.out / f'report-{args.split}.json'} exists, and the protocol "
+                 f"reports {args.split} once")
     shipped = json.loads((args.u5 / "select.json").read_text())["thresholds"]
     refit = json.loads((args.out / "select.json").read_text())["thresholds"]
     thresholds = {u5.STAGE1: shipped[u5.STAGE1], "u5-event": shipped["event"], "refit": refit["event"]}
