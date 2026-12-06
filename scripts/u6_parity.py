@@ -1,8 +1,9 @@
-"""Check that the extension's JavaScript reproduces U5's Python scores on saved val captures (docs/PLAN.md, U6).
+"""Check that the extension's JavaScript reproduces the Python scores of the exported run on saved val captures
+(docs/PLAN.md, U6).
 
-    uv run python scripts/u6_parity.py [--n 100] [--seed 6] [--out runs/u6]
+    uv run python scripts/u6_parity.py [--n 100] [--seed 6] [--run runs/u6/refit] [--out runs/u6]
 
-Draws a seeded sample of val captures with decision points from runs/u5/scores-val.parquet: 40 population phish,
+Draws a seeded sample of val captures with decision points from <u5>/scores-val.parquet: 40 population phish,
 40 population benign, 10 benign not-found pages, and 10 captures the population filter dropped. For each capture it
 loads the saved record and runs extension/src/replay.js in Chromium, which finds the decision points, parses each
 snapshot's HTML with DOMParser, and computes the StaticView, the stage-1 score, and the event features. The event
@@ -10,8 +11,10 @@ model then scores each point with the extension's brand claim and the verifier's
 data/timelines/brand-val.parquet, because the verifier needs WebGPU on a hardware adapter, which headless Chromium
 lacks.
 
-The Python side is what U5 scored: data/timelines/val.parquet (views and event features), stage1-val.parquet, and
-runs/u5/models.pkl. It writes <out>/parity.json with every difference and prints a summary. It reads val only.
+The Python side reads data/timelines/val.parquet (views and event features) and stage1-val.parquet, and scores each
+point with the `event` model of <run>/models.pkl, the run scripts/export_extension.py exported; a capture's event risk
+is its largest point score. Flags use the thresholds <run>/select.json holds, of `stage1-at-load` (U5's) and `event`.
+It writes <out>/parity.json with every difference and prints a summary. It reads val only.
 """
 
 import argparse
@@ -158,7 +161,9 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--seed", type=int, default=6)
     ap.add_argument("--timelines", type=Path, default=ROOT / "data" / "timelines")
     ap.add_argument("--captures", type=Path, default=ROOT / "data" / "captures")
-    ap.add_argument("--u5", type=Path, default=ROOT / "runs" / "u5")
+    ap.add_argument("--u5", type=Path, default=ROOT / "runs" / "u5", help="the run whose scores-val.parquet is sampled")
+    ap.add_argument("--run", type=Path, default=ROOT / "runs" / "u6" / "refit",
+                    help="the exported models.pkl and select.json")
     ap.add_argument("--out", type=Path, default=ROOT / "runs" / "u6")
     ap.add_argument("--verifier", action="store_true",
                     help="run the verifier in JavaScript too; needs a headed browser on a hardware WebGPU adapter")
@@ -174,7 +179,7 @@ def main(argv: list[str] | None = None) -> None:
             .join(u5.brand_features(pl.read_parquet(args.timelines / "brand-val.parquet")), on="sha256")
             .join(pl.read_parquet(args.timelines / "brand-val.parquet", columns=["sha256", "brand", "score", "legit",
                                                                                  "owned"]), on="sha256"))
-    with (args.u5 / "models.pkl").open("rb") as f:
+    with (args.run / "models.pkl").open("rb") as f:
         event = pickle.load(f).models["event"]
     rows = rows.with_columns(event_point=pl.Series(event.model.decision_function(
         rows.select(pl.col(event.columns).cast(pl.Float64)).to_numpy())))
@@ -205,13 +210,14 @@ def main(argv: list[str] | None = None) -> None:
                     "task_id": t, "stratum": cap["stratum"], "y": cap["y"], "kind": cap["kind"],
                     "points_js": sorted(points), "ms": js["ms"], "points": cmp,
                     "stage1_at_load": {"py": cap["stage1-at-load"], "js": points["loaded"]["stage1"] if "loaded" in points else None},
-                    "event_risk": {"py": cap["event"], "js": risk_js},
+                    "event_risk": {"py": max(by_point[t, p]["event_point"] for p in u5.CAPTURE_MODELS["event"].points),
+                                   "js": risk_js},
                 })
             browser.close()
     finally:
         server.shutdown()
 
-    thresholds = json.loads((args.u5 / "select.json").read_text())["thresholds"]
+    thresholds = json.loads((args.run / "select.json").read_text())["thresholds"]
     summary = summarize(results, thresholds)
     summary["verifier_in_js"] = args.verifier
     summary["blocked_requests"] = blocked
@@ -232,7 +238,7 @@ def summarize(results: list[dict], thresholds: dict) -> dict:
             event_fields[c] = event_fields.get(c, 0) + 1
     flags = {}
     for model, key in [("stage1-at-load", "stage1_at_load"), ("event", "event_risk")]:
-        for fpr, t in thresholds[model].items():
+        for fpr, t in thresholds.get(model, {}).items():
             agree = sum((r[key]["py"] > t["threshold"]) == (r[key]["js"] is not None and r[key]["js"] > t["threshold"])
                         for r in results)
             flags[f"{model} at {fpr}"] = f"{agree}/{len(results)}"

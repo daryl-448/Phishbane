@@ -1,13 +1,14 @@
 """Export the models U6's extension runs to extension/model/ (docs/PLAN.md, U6).
 
-    uv run python scripts/export_extension.py [--models data/models] [--u5 runs/u5] [--out extension/model]
+    uv run python scripts/export_extension.py [--models data/models] [--run runs/u6/refit] [--out extension/model]
 
-Writes:
-- stage1.json and stage1.bin: the stage-1 run U5 picked (select.json's stage1_run, `url_html`), as its hashed blocks,
-  the dom block's log1p-and-standardize, the intercept, and the non-zero weights (uint32 columns, then float32
-  values). antiphish/stage1.py MODELS gives the block order, and ColumnTransformer stacks the blocks in that order.
-- event.json: U5's frozen `event` model from runs/u5/models.pkl, as HistGradientBoosting node arrays, with its input
-  columns and the val thresholds of select.json.
+--run names the models.pkl and select.json to export: runs/u6/refit, the refit `event` of scripts/u6_refit.py, or
+runs/u5, U5's frozen one. Writes:
+- stage1.json and stage1.bin: select.json's stage1_run, U5's pick `url_html`, as its hashed blocks, the dom block's
+  log1p-and-standardize, the intercept, and the non-zero weights (uint32 columns, then float32 values).
+  antiphish/stage1.py MODELS gives the block order, and ColumnTransformer stacks the blocks in that order.
+- event.json: the run's `event` model, as HistGradientBoosting node arrays, with its input columns and select.json's
+  thresholds for it.
 - suffixes.json: tldextract's bundled public suffix list, public and private parts, for extension/src/domains.js.
 - ../content/instrument.js: capture/instrument.js as U4's crawler ran it (INSTRUMENT_COMMIT, protocol version 1),
   because U5's event model learned from the events of that script. Main holds protocol version 2 (C4), whose wallet
@@ -119,12 +120,12 @@ def export_suffixes(out: Path) -> None:
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--models", type=Path, default=ROOT / "data" / "models")
-    ap.add_argument("--u5", type=Path, default=ROOT / "runs" / "u5")
+    ap.add_argument("--run", type=Path, default=ROOT / "runs" / "u6" / "refit")
     ap.add_argument("--out", type=Path, default=ROOT / "extension" / "model")
     args = ap.parse_args(argv)
 
-    select = json.loads((args.u5 / "select.json").read_text())
-    with (args.u5 / "models.pkl").open("rb") as f:
+    select = json.loads((args.run / "select.json").read_text())
+    with (args.run / "models.pkl").open("rb") as f:
         selection: u5.Selection = pickle.load(f)
     event = selection.models["event"]
     if select["stage1_run"] != selection.stage1_run or event.stage1_run != selection.stage1_run:
@@ -150,8 +151,9 @@ def main(argv: list[str] | None = None) -> None:
                                 capture_output=True).stdout
     (ROOT / "extension" / "content" / "instrument.js").write_bytes(instrument)
     files = ["stage1.json", "stage1.bin", "event.json", "suffixes.json"]
+    inputs = (stage1_pkl, args.run / "models.pkl", args.run / "select.json")
     manifest = {
-        "inputs": {str(p.relative_to(ROOT)): sha256(p) for p in (stage1_pkl, args.u5 / "models.pkl", args.u5 / "select.json")},
+        "inputs": {str(p.relative_to(ROOT)): sha256(p) for p in inputs},
         "instrument": {"commit": INSTRUMENT_COMMIT, "sha256": hashlib.sha256(instrument).hexdigest()},
         "files": {name: sha256(args.out / name) for name in files + ["brands.json", "fold.json", "verifier.litertlm"]
                   if (args.out / name).exists()},
