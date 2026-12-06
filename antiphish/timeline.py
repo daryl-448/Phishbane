@@ -56,8 +56,10 @@ SPLITS = {
         ("train", "2026-11-21 08:41:29", "2026-11-26 08:41:29"),
         ("val", "2026-11-26 08:41:29", "2026-11-28 08:41:29"),
         ("test", "2026-11-28 08:41:29", "2026-12-05 08:41:29"),
+        ("test2", "2026-12-05 08:41:29", "2026-12-12 08:41:29"),
     ]
 }
+HELD_OUT = frozenset({"test", "test2"})  # the splits a script scores only with --allow-test
 
 # capture/instrument.js's APIS registry by category; tests/test_timeline.py checks it against that file.
 API_CATEGORIES = {

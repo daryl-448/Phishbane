@@ -16,7 +16,7 @@ groups above the threshold, then the same at the val threshold held fixed. The T
 differences (PAIRS) come from PAIRED_BOOTSTRAP replicates that draw benign site groups and phish kit groups with
 replacement and recompute every model's threshold in each. Slice rates have Wilson intervals at both thresholds.
 
-Writes <runs>/report-<split>.json and <runs>/report-<split>.md. --split test needs --allow-test.
+Writes <runs>/report-<split>.json and <runs>/report-<split>.md. A split in timeline.HELD_OUT needs --allow-test.
 """
 
 import argparse
@@ -213,8 +213,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--runs", type=Path, default=ROOT / "runs" / "u5")
     ap.add_argument("--labels", type=Path, help="tab-separated task_id and label, with a header")
     args = ap.parse_args(argv)
-    if args.split == "test" and not args.allow_test:
-        sys.exit("refusing --split test without --allow-test: the protocol scores test once")
+    if args.split in timeline.HELD_OUT and not args.allow_test:
+        sys.exit(f"refusing --split {args.split} without --allow-test: {args.split} is held out")
 
     select = json.loads((args.runs / "select.json").read_text())
     scores = pl.read_parquet(args.runs / f"scores-{args.split}.parquet")

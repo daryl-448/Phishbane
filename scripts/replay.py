@@ -5,8 +5,8 @@
 Writes `<out>/<split>.parquet`, one timeline.SCHEMA row per decision point, and `<out>/<split>-captures.parquet`, one
 row per capture in the split, so a capture without points still counts. A benign task takes its homepage's split,
 from the homepage's `started_at` in `<root>/tasks.sqlite`, and a capture that starts after that split's window ends
-is dropped. `--split test` needs `--allow-test`, because the protocol scores test once. Each worker writes its own
-part file, and the parts are joined at the end.
+is dropped. A split in timeline.HELD_OUT (test, test2) needs `--allow-test`, because the protocol scores it once. Each
+worker writes its own part file, and the parts are joined at the end.
 """
 
 import os
@@ -145,8 +145,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--out", type=Path, default=ROOT / "data" / "timelines")
     ap.add_argument("--workers", type=int, default=MAX_WORKERS)
     args = ap.parse_args(argv)
-    if args.split == "test" and not args.allow_test:
-        sys.exit("refusing --split test without --allow-test: the protocol scores test once")
+    if args.split in timeline.HELD_OUT and not args.allow_test:
+        sys.exit(f"refusing --split {args.split} without --allow-test: {args.split} is held out")
     if not 1 <= args.workers <= MAX_WORKERS:
         sys.exit(f"--workers must be 1 to {MAX_WORKERS}")
 

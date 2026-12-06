@@ -10,9 +10,11 @@ import pyarrow.parquet as pq
 import pytest
 
 import evaluate
+import replay
 import score_timelines
 import u5_evaluate
 import u5_fit
+import u5_labels
 from antiphish import timeline as tl
 from antiphish import u5, views
 
@@ -261,14 +263,25 @@ def test_labels_outside_the_four_fail(tmp_path):
         u5_evaluate.read_labels(path)
 
 
-def test_test_split_needs_allow_test_everywhere(tmp_path):
-    missing = str(tmp_path / "nowhere")
+HELD_OUT_CLIS = {
+    "replay": lambda split, missing: replay.main(["--split", split, "--root", missing, "--out", missing]),
+    "score_timelines": lambda split, missing: score_timelines.main(["--split", split, "--timelines", missing]),
+    "u5_labels": lambda split, missing: u5_labels.main(["sample", "--split", split, "--seed", "1", "--out", missing,
+                                                        "--timelines", missing]),
+    "u5_evaluate": lambda split, missing: u5_evaluate.main(["--split", split, "--runs", missing]),
+}
+
+
+@pytest.mark.parametrize("split", sorted(tl.HELD_OUT))
+@pytest.mark.parametrize("cli", sorted(HELD_OUT_CLIS))
+def test_a_held_out_split_needs_allow_test_everywhere(tmp_path, cli, split):
+    with pytest.raises(SystemExit, match=f"--split {split} without --allow-test"):
+        HELD_OUT_CLIS[cli](split, str(tmp_path / "nowhere"))
+
+
+def test_u5_fit_scores_test_only_with_allow_test(tmp_path):
     with pytest.raises(SystemExit, match="allow-test"):
-        score_timelines.main(["--split", "test", "--timelines", missing])
-    with pytest.raises(SystemExit, match="allow-test"):
-        u5_fit.main(["--split", "test", "--out", missing])
-    with pytest.raises(SystemExit, match="allow-test"):
-        u5_evaluate.main(["--split", "test", "--runs", missing])
+        u5_fit.main(["--split", "test", "--out", str(tmp_path / "nowhere")])
 
 
 def test_u5_fit_scores_test_only_with_frozen_picks(tmp_path):

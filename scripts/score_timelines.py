@@ -4,7 +4,7 @@
 
 Reads the StaticView columns of <timelines>/<split>.parquet and data/models/<run>.pkl for each run in u5.STAGE1_RUNS.
 Writes <timelines>/stage1-<split>.parquet: sha256 (`<task_id>:<point>`) and one score column per run, one row per
-decision point. `--split test` needs `--allow-test`, because the protocol scores test once.
+decision point. A split in timeline.HELD_OUT (test, test2) needs `--allow-test`, because the protocol scores it once.
 """
 
 import argparse
@@ -28,8 +28,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--timelines", type=Path, default=ROOT / "data" / "timelines")
     ap.add_argument("--models", type=Path, default=ROOT / "data" / "models")
     args = ap.parse_args(argv)
-    if args.split == "test" and not args.allow_test:
-        sys.exit("refusing --split test without --allow-test: the protocol scores test once")
+    if args.split in timeline.HELD_OUT and not args.allow_test:
+        sys.exit(f"refusing --split {args.split} without --allow-test: {args.split} is held out")
 
     rows = pl.read_parquet(args.timelines / f"{args.split}.parquet", columns=[f.name for f in views.SCHEMA if f.name != "y"])
     out = rows.select("sha256")

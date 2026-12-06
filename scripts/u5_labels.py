@@ -28,7 +28,7 @@ back into labels.tsv, in the sheet's card order, and refuses parts whose cards a
 row of task_id, sample, and label for each benign or dropped phish card in each sample that drew it, for the shares
 the protocol asks for.
 
---split test needs --allow-test, because the protocol scores test once.
+A split in timeline.HELD_OUT (test, test2) needs --allow-test, because the protocol scores it once.
 """
 
 import argparse
@@ -250,8 +250,8 @@ def main(argv: list[str] | None = None) -> None:
         samples.write_csv(samples_path, separator="\t")
         print(f"wrote {phish.height} phish labels to {args.out} and {samples.height} sample rows to {samples_path}")
         return
-    if args.split == "test" and not args.allow_test:
-        sys.exit("refusing --split test without --allow-test: the protocol scores test once")
+    if args.split in timeline.HELD_OUT and not args.allow_test:
+        sys.exit(f"refusing --split {args.split} without --allow-test: {args.split} is held out")
     rows = loaded_rows(args.timelines, args.split, tranco_top(args.tranco))
     flagged = read_flagged(args.flagged) if args.flagged else []
     cards = draw(rows, args.seed, {name: getattr(args, name) for name, *_ in SAMPLES}, flagged)

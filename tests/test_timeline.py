@@ -222,7 +222,8 @@ def test_features_on_a_hand_built_prefix():
 def test_split_bounds_and_a_benign_child_takes_its_homepages_split():
     lo, hi = tl.SPLITS["val"]
     assert tl.split_of(lo) == "val" and tl.split_of(hi) == "test" and tl.split_of(hi - 1) == "val"
-    assert tl.split_of(tl.SPLITS["train"][0] - 1) is None and tl.split_of(tl.SPLITS["test"][1]) is None
+    assert tl.split_of(tl.SPLITS["test"][1]) == "test2"
+    assert tl.split_of(tl.SPLITS["train"][0] - 1) is None and tl.split_of(tl.SPLITS["test2"][1]) is None
     child = timeline(s=lo + 60_000)
     child["task"].update(label="benign", kind="login", source="tranco", parent="home1")
     rows = tl.replay(child, home_started_at=lo - 60_000)
