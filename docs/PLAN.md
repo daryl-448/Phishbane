@@ -298,7 +298,7 @@ On feed labels, `event` minus `stage1-at-load` is +0.368 [+0.105, +0.501] at 1e-
 
 ### Test (2026-12-06)
 
-**Test labels.** Seed 3 drew 800 population phish, 50 dropped phish, and 200 population benign captures from the 40,570 test captures with decision points. Seven Codex labellers (`gpt-6.2-sol` at `xhigh`, val's brief) took 150 cards each, blind to class, feed, filter, and score. The labels were committed in e206af4, before any model scored a test capture.
+**Test labels.** Seed 3 drew 800 population phish, 50 dropped phish, and 200 population benign captures from the 40,570 test captures with decision points. Seven Codex labellers (`gpt-6.2-sol` at `xhigh`, val's brief) took 150 cards each, blind to class, feed, filter, and score. The labels were committed in ec5354a, before any model scored a test capture.
 
 | Sample | `credential` | `scam` | `not` | `unsure` |
 | --- | --- | --- | --- | --- |
