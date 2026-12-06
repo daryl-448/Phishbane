@@ -12,6 +12,9 @@
     "stage1.json": "60d84743b140f39b7d015ed82fa06f1ac180d0fec35d0dfb062fd5358ccd2375",
     "stage1.bin": "e481d9bee801cf607fabd958f016fc5feef0fe09a3b5b917d030229205a61877",
     "event.json": "c64f69ff62bcea63cee321179e65cc3aba2760c009aef5bd6f036af236402458",
-    "suffixes.json": "94f535d1d614f038afb73d1b2381a9928b4d2a1283b23903f572f2d9c170bdd3"
+    "suffixes.json": "94f535d1d614f038afb73d1b2381a9928b4d2a1283b23903f572f2d9c170bdd3",
+    "brands.json": "0ff73ed1ad9e2df44cc57bc742c1e001436705fd5a325f3a1da667bd75bb7134",
+    "fold.json": "4770bedeb0e62ba2db169abda3228416a1856d8dae930e0a97f6c59ad9aa37a5",
+    "verifier.litertlm": "2d079ee2f6f066b1f368e8d7c819f55214eaef1d0513b312321901f30ab286fb"
   }
 }

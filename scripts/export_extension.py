@@ -12,7 +12,8 @@ Writes:
 - ../content/instrument.js: capture/instrument.js as U4's crawler ran it (INSTRUMENT_COMMIT, protocol version 1),
   because U5's event model learned from the events of that script. Main holds protocol version 2 (C4), whose wallet
   hook and field rules change the events.
-- manifest.json: the SHA-256 of each file above and of the inputs they came from.
+- verifier.litertlm: a hard link to (or copy of) the brand verifier's model, EmbeddingGemma 2 Text 270M.
+- manifest.json: the SHA-256 of each file above, and of brands.json and fold.json from scripts/export_brands.py, and of the inputs they came from.
 
 The weights are rounded to float32, which moves a stage-1 score by about 1e-6; scripts/u6_parity.py measures it.
 """
@@ -21,7 +22,9 @@ import argparse
 import hashlib
 import json
 import pickle
+import os
 import pkgutil
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -137,6 +140,12 @@ def main(argv: list[str] | None = None) -> None:
     spec = export_stage1(model, args.out)
     export_trees(event, select["thresholds"]["event"], args.out)
     export_suffixes(args.out)
+    verifier = args.out / "verifier.litertlm"
+    verifier.unlink(missing_ok=True)
+    try:
+        os.link(args.models / "embeddinggemma-2-text-270m.litertlm", verifier)
+    except OSError:
+        shutil.copyfile(args.models / "embeddinggemma-2-text-270m.litertlm", verifier)
     instrument = subprocess.run(["git", "show", f"{INSTRUMENT_COMMIT}:capture/instrument.js"], cwd=ROOT, check=True,
                                 capture_output=True).stdout
     (ROOT / "extension" / "content" / "instrument.js").write_bytes(instrument)
@@ -144,7 +153,8 @@ def main(argv: list[str] | None = None) -> None:
     manifest = {
         "inputs": {str(p.relative_to(ROOT)): sha256(p) for p in (stage1_pkl, args.u5 / "models.pkl", args.u5 / "select.json")},
         "instrument": {"commit": INSTRUMENT_COMMIT, "sha256": hashlib.sha256(instrument).hexdigest()},
-        "files": {name: sha256(args.out / name) for name in files},
+        "files": {name: sha256(args.out / name) for name in files + ["brands.json", "fold.json", "verifier.litertlm"]
+                  if (args.out / name).exists()},
     }
     (args.out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print(f"stage 1 {run}: {spec['nonzero']:,} non-zero weights of {spec['n_features']:,}; "

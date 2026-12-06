@@ -98,7 +98,12 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", type=Path, default=ROOT / "extension" / "model")
     args = ap.parse_args(argv)
-    spec = matcher_spec(Matcher(load_table(), PICK_MAX_RANK, None, PICK_CAP))
+    table = load_table()
+    spec = matcher_spec(Matcher(table, PICK_MAX_RANK, None, PICK_CAP))
+    # The verifier's brand question reads each claimed brand's name and description (brand_check.p_brand).
+    about = {b: (n, d) for b, n, d in table.select("brand", "name", "description").iter_rows()}
+    spec["names"] = [about[b][0] for b in spec["brands"]]
+    spec["descriptions"] = [about[b][1] for b in spec["brands"]]
     spec = {"max_rank": PICK_MAX_RANK, "max_benign": PICK_CAP,
             "source": hashlib.sha256((BRANDS / "brands.parquet").read_bytes()).hexdigest(), **spec}
     args.out.mkdir(parents=True, exist_ok=True)

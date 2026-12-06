@@ -71,12 +71,9 @@ def ext_server():
 
 
 @pytest.fixture(scope="session")
-def playwright_session():
-    """One sync Playwright driver for the extension tests; a process can run only one."""
-    from playwright.sync_api import sync_playwright
-
-    with sync_playwright() as pw:
-        yield pw
+def playwright_session(browser):
+    """The capture browser's sync Playwright driver, shared with the extension tests: a process runs only one."""
+    return browser._pw
 
 
 @pytest.fixture(scope="session")
