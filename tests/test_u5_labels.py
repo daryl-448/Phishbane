@@ -193,3 +193,29 @@ def test_a_sheet_is_written_once(data):
     sample(data, "once")
     with pytest.raises(SystemExit, match="written once"):
         sample(data, "once")
+
+
+def test_split_parts_cover_the_sheet_and_merge_restores_its_order(data):
+    out = sample(data, "s")
+    cards = [r["card"] for r in tsv(out / "labels.tsv")]
+    u5_labels.main(["split", "--sheet", str(out), "--parts", "3"])
+    parts = [tsv(out / f"labels-part-{k}.tsv") for k in (1, 2, 3)]
+    assert [r["card"] for part in parts for r in part] == cards
+    for k, part in enumerate(parts, 1):
+        page = (out / f"part-{k}.html").read_text()
+        assert f"part {k} of 3, {len(part)} cards" in page and "credential" in page
+        assert sorted(page.count(f'id="c{c}"') for c in cards) == [0] * (len(cards) - len(part)) + [1] * len(part)
+    # Each labeller fills its own part, and one returns its rows reordered.
+    for k, part in enumerate(parts, 1):
+        rows = [{**r, "label": "scam", "note": f"part {k}"} for r in (reversed(part) if k == 2 else part)]
+        with (out / f"labels-part-{k}.tsv").open("w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=["card", "label", "note"], delimiter="\t")
+            w.writeheader()
+            w.writerows(rows)
+    u5_labels.main(["merge", "--sheet", str(out)])
+    merged = tsv(out / "labels.tsv")
+    assert [r["card"] for r in merged] == cards and {r["label"] for r in merged} == {"scam"}
+
+    (out / "labels-part-3.tsv").write_text("card\tlabel\tnote\n")
+    with pytest.raises(SystemExit, match="each once"):
+        u5_labels.main(["merge", "--sheet", str(out)])

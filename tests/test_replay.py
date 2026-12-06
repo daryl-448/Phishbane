@@ -60,3 +60,33 @@ def test_replay_refuses_test_without_allow_test(tmp_path):
         replay.main(["--split", "test", "--root", str(tmp_path), "--out", str(tmp_path)])
     with pytest.raises(SystemExit, match="workers"):
         replay.main(["--split", "train", "--root", str(tmp_path), "--workers", "4"])
+
+
+def test_manifest_lists_the_split_replay_reads_and_check_catches_a_changed_record(tmp_path, capsys):
+    import u5_manifest
+
+    root, out = tmp_path / "captures", tmp_path / "manifest.tsv"
+    write(root, timeline(s=VAL_START - 120_000), "home", label="benign")
+    write(root, timeline(s=VAL_START + 60_000), "late-child", label="benign", parent="home")
+    write(root, timeline(s=VAL_START + 60_000), "val-phish")
+    write(root, timeline(s=VAL_START + 90_000), "val-home", label="benign")
+    write(root, timeline(s=VAL_START + 120_000), "val-child", label="benign", parent="val-home")
+    with sqlite3.connect(root / "tasks.sqlite") as c:
+        c.execute("CREATE TABLE tasks (task_id TEXT, kind TEXT, parent TEXT, started_at REAL)")
+        c.executemany("INSERT INTO tasks VALUES (?, 'home', NULL, ?)",
+                      [("home", VAL_START - 120_000), ("val-home", VAL_START + 90_000)])
+    c.close()
+
+    u5_manifest.main(["--split", "val", "--root", str(root), "--out", str(out)])
+    rows = [line.split("\t") for line in out.read_text().splitlines()[1:]]
+    assert [r[0] for r in rows] == ["val-child", "val-home", "val-phish"]
+    path = root / rows[2][1]
+    assert rows[2][2] == __import__("hashlib").sha256(path.read_bytes()).hexdigest()
+    u5_manifest.main(["--split", "val", "--root", str(root), "--out", str(out), "--check"])
+    assert "matches all 3 val records" in capsys.readouterr().out
+
+    rec = json.loads(gzip.decompress(path.read_bytes()))
+    rec["outcome"] = "timeout"
+    path.write_bytes(gzip.compress(json.dumps(rec).encode()))
+    with pytest.raises(SystemExit, match="1 rows missing or changed, 1 new or changed"):
+        u5_manifest.main(["--split", "val", "--root", str(root), "--out", str(out), "--check"])

@@ -61,6 +61,23 @@ def capture_paths(root: Path, split: str) -> list[Path]:
     return sorted(p for p in root.glob("captures/*/*.json.gz") if p.parent.name >= first)
 
 
+def home_start(record: dict, homes: dict[str, float]) -> float | None:
+    """The start of the capture whose split this one takes: its own for a homepage or a phish, else its homepage's."""
+    parent = record["task"]["parent"]
+    return record["started_at"] if parent is None else homes.get(parent)
+
+
+def skip_reason(record: dict, home: float | None, split: str) -> str | None:
+    """Why a capture is not in the split, or None when it is."""
+    if home is None:
+        return "homepage start not in tasks.sqlite"
+    if timeline.split_of(home) != split:
+        return f"split {timeline.split_of(home)}"
+    if record["started_at"] >= timeline.SPLITS[split][1]:
+        return "started after its split's window"
+    return None
+
+
 def replay_shard(paths: list[Path], homes: dict[str, float], split: str, part: Path) -> tuple[list[dict], Counter]:
     """Replay the captures of one split into a part file. Returns one CAPTURES row per capture and the skip counts."""
     captures, skipped = [], Counter()
@@ -69,15 +86,9 @@ def replay_shard(paths: list[Path], homes: dict[str, float], split: str, part: P
         for path in paths:
             record = json.loads(gzip.decompress(path.read_bytes()))
             task = record["task"]
-            home = record["started_at"] if task["parent"] is None else homes.get(task["parent"])
-            if home is None:
-                skipped["homepage start not in tasks.sqlite"] += 1
-                continue
-            if timeline.split_of(home) != split:
-                skipped[f"split {timeline.split_of(home)}"] += 1
-                continue
-            if record["started_at"] >= timeline.SPLITS[split][1]:
-                skipped["started after its split's window"] += 1
+            home = home_start(record, homes)
+            if reason := skip_reason(record, home, split):
+                skipped[reason] += 1
                 continue
             rows = timeline.replay(record, home)
             cut = timeline.cutoff(record)

@@ -2,6 +2,8 @@
 Protocol, Labels).
 
     uv run python scripts/u5_labels.py sample --split val --seed 1 --out <folder> [--flagged report-val.json]
+    uv run python scripts/u5_labels.py split --sheet <folder> --parts 7
+    uv run python scripts/u5_labels.py merge --sheet <folder>
     uv run python scripts/u5_labels.py join --labels <folder>/labels.tsv --key <folder>-key.tsv --out labels.tsv
 
 `sample` reads the `loaded` rows of <timelines>/<split>.parquet and applies population.drop_reason. With one
@@ -16,6 +18,10 @@ the capture's screenshots and its `loaded` page's title and first TEXT_CHARS cha
 and registered domain of the task and of the crawler's navigations replaced by REDACTED. It shows no class, kind,
 feed, status, drop reason, or score. The key, <out>-key.tsv beside the folder, maps each card to its task_id, class,
 and the samples that drew it. The labeller opens only sheet.html and labels.tsv.
+
+`split` cuts a sheet into parts of contiguous cards for several labellers: part-<k>.html, with the sheet's
+instructions and the same screenshots, and labels-part-<k>.tsv, both beside sheet.html. `merge` writes the filled parts
+back into labels.tsv, in the sheet's card order, and refuses parts whose cards are not the sheet's.
 
 `join` checks that the cards of labels.tsv are the key's and that each label is one of u5_evaluate.LABELS. It writes
 <out>, the task_id and label of every phish card, which `u5_evaluate.py --labels` reads, and <out>-samples.tsv, one
@@ -151,6 +157,37 @@ def write_sheet(cards: list[dict], rows: pl.DataFrame, captures: Path, out: Path
                                                                                            separator="\t")
 
 
+LABEL_SCHEMA = {"card": pl.String, "label": pl.String, "note": pl.String}
+SECTION = re.compile(r'<section id="c[^"]+">.*?</section>', flags=re.S)  # card text is escaped, so it holds no tag
+
+
+def split_sheet(sheet: Path, parts: int) -> None:
+    doc = (sheet / "sheet.html").read_text()
+    labels = pl.read_csv(sheet / "labels.tsv", separator="\t", schema=LABEL_SCHEMA)
+    sections = SECTION.findall(doc)
+    n = labels.height
+    if len(sections) != n or not 1 <= parts <= n:
+        sys.exit(f"{sheet}: {len(sections)} cards in sheet.html, {n} in labels.tsv, and --parts {parts}")
+    head = doc[: doc.index(sections[0])]
+    for k in range(parts):
+        lo, hi = k * n // parts, (k + 1) * n // parts
+        title = f"<h1>Label sheet, part {k + 1} of {parts}, {hi - lo} cards</h1>"
+        (sheet / f"part-{k + 1}.html").write_text(head.replace(f"<h1>Label sheet, {n} cards</h1>", title)
+                                                + "".join(sections[lo:hi]))
+        labels[lo:hi].write_csv(sheet / f"labels-part-{k + 1}.tsv", separator="\t")
+
+
+def merge_sheet(sheet: Path) -> pl.DataFrame:
+    parts = sorted(sheet.glob("labels-part-*.tsv"), key=lambda p: int(p.stem.rsplit("-", 1)[1]))
+    merged = pl.concat([pl.read_csv(p, separator="\t", schema=LABEL_SCHEMA) for p in parts])
+    order = pl.read_csv(sheet / "labels.tsv", separator="\t", schema=LABEL_SCHEMA)["card"]
+    if merged["card"].n_unique() != merged.height or set(merged["card"]) != set(order):
+        sys.exit(f"{sheet}: the parts' cards must be the sheet's, each once")
+    merged = pl.DataFrame({"card": order}).join(merged, on="card", how="left", maintain_order="left")
+    merged.write_csv(sheet / "labels.tsv", separator="\t")
+    return merged
+
+
 def write_key(cards: list[dict], path: Path) -> None:
     pl.DataFrame([{**c, "samples": ",".join(c["samples"])} for c in cards]).select(
         "card", "task_id", "class", "samples").write_csv(path, separator="\t")
@@ -158,8 +195,7 @@ def write_key(cards: list[dict], path: Path) -> None:
 
 def join(labels_path: Path, key_path: Path) -> tuple[pl.DataFrame, pl.DataFrame]:
     """The phish labels that u5_evaluate.read_labels reads, and the long table of benign and dropped phish cards."""
-    labels = pl.read_csv(labels_path, separator="\t", schema={"card": pl.String, "label": pl.String,
-                                                              "note": pl.String})
+    labels = pl.read_csv(labels_path, separator="\t", schema=LABEL_SCHEMA)
     key = pl.read_csv(key_path, separator="\t", schema={"card": pl.String, "task_id": pl.String, "class": pl.String,
                                                         "samples": pl.String})
     if labels["card"].n_unique() != labels.height or set(labels["card"]) != set(key["card"]):
@@ -188,12 +224,25 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--tranco", type=Path, default=TRANCO)
     for name, _, _, n in SAMPLES:
         s.add_argument(f"--{name.replace('_', '-')}", type=int, default=n, dest=name)
+    p = sub.add_parser("split")
+    p.add_argument("--sheet", type=Path, required=True)
+    p.add_argument("--parts", type=int, required=True)
+    m = sub.add_parser("merge")
+    m.add_argument("--sheet", type=Path, required=True)
     j = sub.add_parser("join")
     j.add_argument("--labels", type=Path, required=True)
     j.add_argument("--key", type=Path, required=True)
     j.add_argument("--out", type=Path, required=True, help="also writes <out stem>-samples.tsv")
     args = ap.parse_args(argv)
 
+    if args.cmd == "split":
+        split_sheet(args.sheet, args.parts)
+        print(f"wrote {args.parts} parts beside {args.sheet}/sheet.html")
+        return
+    if args.cmd == "merge":
+        merged = merge_sheet(args.sheet)
+        print(f"wrote {merged.height} cards, {merged['label'].is_not_null().sum()} labelled, to {args.sheet}/labels.tsv")
+        return
     if args.cmd == "join":
         phish, samples = join(args.labels, args.key)
         phish.write_csv(args.out, separator="\t")
