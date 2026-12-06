@@ -20,7 +20,7 @@ This plan orders the work toward the research question in [DESIGN.md](DESIGN.md)
 | U2 | Brand-domain check on PhreshPhish, as a `Scores` file for the stage 1 plus stage 2 cascade (stopped on val) | U1 | U3, U4 |
 | U3 | Structure features for stage 1: DOM path n-grams and stacked trees, with SpecularNet as the comparison (done) | U0 | U1, U2, U4 |
 | U4 | Live capture: an instrumentation script, a crawler, and a daily feed (gate closed 2026-11-28; the crawler keeps running for U5) | none | U1, U2, U3 |
-| U5 | Event-driven risk model on captured timelines | U2, U4 | none |
+| U5 | Event-driven risk model on captured timelines (done, 2026-12-06: `event` 0.638 against stage 1's 0.319 on credential phish at FPR 1e-3) | U2, U4 | none |
 | U6 | MV3 browser extension built from the same scripts and models | U2, U5 | none |
 | C1 | Crypto slices of the PhreshPhish benchmark, by a frozen rule (done) | none | C4 |
 | C2 | Unchanged stage 1 on public crypto scam datasets (done, go) | C1 | C4 |
@@ -193,7 +193,7 @@ Checks 1 and 3 pass. Check 2 lists 3 mismatches in 50 captures, and the gate set
 
 ## U5. Event-driven risk model
 
-- [ ] Replay each captured timeline through stage 1, the brand check, and an event model. Record the risk after each event.
+- [x] Replay each captured timeline through stage 1, the brand check, and an event model. Record the risk after each event.
   - Train and val are replayed, scored, fitted, and picked (Val results, below). Test waits for its window to end at 2026-12-05 08:41:29 UTC. Then `capture/deploy/ctl.sh u4 pull`, commit the test manifest, draw and label the blind sample, replay and score test once, and hand check the flagged benign pages.
   - The window ended with no deploy to the U4 droplet. It still runs the deploy of 2026-11-21, `cb54c75`. Ubuntu's unattended upgrades restarted the unit twice on 2026-12-02 (06:27 and 06:29 UTC) and four times on 2026-12-04 (06:15 to 06:17 UTC), each for under a minute. They moved system packages up one patch release, among them python3.12, OpenSSL, SQLite, and nghttp2, as `/var/log/apt/history.log` on the droplet lists. Playwright's Chromium and the capture code did not change, so `test` does not end there. `ctl.sh u4 pull` ran on 2026-12-06 from 07:22 to 07:32 UTC. `runs/u5/manifest-test.tsv` lists the 46,611 test records with the SHA-256 of each, from `scripts/u5_manifest.py`, and `--check` recomputes it. `scripts/replay.py --split test --allow-test` read the same 46,611 captures: 11,044 phish and 35,567 benign, 8,645 and 31,925 of them with decision points.
   - The blind sample draws with `scripts/u5_labels.py sample --split test --allow-test --seed 3`, fixed here before the draw. Seed 1 drew U4's gate sample and seed 2 the val sheet. The 1,050 cards go to seven labellers of 150 cards each, on the Codex model and brief that labelled val, through `u5_labels.py split` and `merge`. No model scores a test capture before the labels are committed: the brand check and `score_timelines.py` run after.
@@ -335,6 +335,10 @@ On feed labels, `event` minus `stage1-at-load` is +0.368 [+0.105, +0.501] at 1e-
 - One model family labelled every card. The re-label of val shows the labels repeat, not that they are right.
 
 **Reads of test scores.** 1: `u5_evaluate.py` at 09:02:48 UTC. 2: `labelled_flags.py`, which counts flags by hand label at the test thresholds. Nothing was chosen after either read.
+
+**Flagged benign pages.** The four models flag 41 distinct population benign captures at test FPR 1e-3. `u5_labels.py sample --split test --allow-test --seed 3 --flagged runs/u5/report-test.json`, with every other sample at 0, drew them into one blind sheet, and one Codex labeller with the same brief labelled it. 31 are `not` and 10 `unsure`, and none is `credential` or `scam`. The 10 `unsure` cards are complete sign-in pages of real services, such as a Correios login, a Rostelecom webmail, and company ERP logins, which the brief labels `unsure` because host names are hidden. One flagged page is a dating portal and one a gambling promotion. In the seeded 200 population benign cards, 177 are `not` and 23 `unsure`, with no `credential` or `scam`, and the notes name 6 adult and 5 gambling pages. So no flagged benign page is a phish that U4's benign lists let in, and the FPR counts real false positives. `runs/u5/labels-test-flagged-cards.tsv` and `labels-test-cards.tsv` keep every note.
+
+**Verified.** The gate asked for phish caught before the first credential keystroke, at a fixed FPR on benign timelines, compared with stage 1 on the first HTML snapshot. The table above gives it, with the protocol frozen before any capture was scored and two listed reads of test. U5 is done. U6 inherits two findings: `event` needs not-found pages in its benign training set, and its val threshold overshoots its target FPR on test.
 
 ## U6. Extension
 
