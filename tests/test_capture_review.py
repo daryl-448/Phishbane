@@ -1,6 +1,7 @@
 import csv
 import gzip
 import json
+from collections import Counter
 
 import pytest
 from livecapture import crawl
@@ -93,6 +94,38 @@ def test_sample_is_seeded_and_checks_roll_up(tmp_path):
     lo, hi = report["live_phish"]["wilson95"]
     assert 0.09 < lo < 0.10 and 0.90 < hi < 0.91
     assert report["mismatches"] == [{"id": rows[3]["id"], "note": "field hidden behind a modal"}]
+
+
+def test_sample_shows_a_card_without_html_when_the_loaded_snapshot_has_none(tmp_path):
+    rec = record("nohtml", "benign", [page(1, "doc_start")])
+    rec["snapshots"][0]["html_sha256"] = None  # the crawler's page.content() failed twice, as in pilot eeca18cc5320f71b
+    write(tmp_path, rec)
+    write(tmp_path, record("p", "phish", [page(1, "doc_start")]))
+    dest = cr.sample(tmp_path, seed=1, n=1, out=tmp_path / "out")
+    card = (dest / "sheet.html").read_text().split('<section id="01-nohtml">')[1]
+    assert "no saved HTML" in card and "Sign in" not in card
+    assert [r["id"] for r in csv.DictReader((dest / "checks.tsv").open(), delimiter="\t")] == ["00-p", "01-nohtml"]
+
+
+def test_sample_draws_benign_captures_only_from_the_named_lists(tmp_path):
+    for i in range(4):
+        write(tmp_path, record(f"p{i}", "phish", [page(1, "doc_start")]))
+        for source in ("tranco", "defillama", "esma_casps"):
+            rec = record(f"{source}{i}", "benign", [page(1, "doc_start")])
+            rec["task"] |= {"source": source, "sources": [source]}
+            write(tmp_path, rec)
+
+    def drawn(out, **kw):
+        dest = cr.sample(tmp_path, seed=1, n=12, out=tmp_path / out, **kw)
+        return [(r["label"], r["source"]) for r in csv.DictReader((dest / "checks.tsv").open(), delimiter="\t")]
+
+    every = drawn("every")
+    crypto = drawn("crypto", benign={"defillama", "esma_casps"})
+    assert Counter(s for label, s in every if label == "benign") == {"tranco": 4, "defillama": 4, "esma_casps": 4}
+    assert Counter(s for label, s in crypto if label == "benign") == {"defillama": 4, "esma_casps": 4}
+    assert [x for x in crypto if x[0] == "phish"] == [x for x in every if x[0] == "phish"]
+    with pytest.raises(SystemExit, match="esma_casp"):
+        cr.sample(tmp_path, seed=1, n=12, out=tmp_path / "typo", benign={"defillama", "esma_casp"})
 
 
 def test_since_drops_captures_that_started_earlier(tmp_path):

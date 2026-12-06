@@ -1,14 +1,15 @@
 """Summarise live captures and draw the seeded hand-check sample for the U4 gate (docs/PLAN.md, U4).
 
     uv run python scripts/capture_review.py summary [--root data/captures] [--since 2026-11-21T08:41:29Z] [--until ...]
-    uv run python scripts/capture_review.py sample --seed 4 --since 2026-11-21T08:41:29Z [--until ...] [--n 25] [--out runs/capture-review]
+    uv run python scripts/capture_review.py sample --seed 4 --since 2026-11-21T08:41:29Z [--until ...] [--n 25] [--out runs/capture-review] [--benign defillama,esma_casps]
     uv run python scripts/capture_review.py checks runs/capture-review/seed-4/checks.tsv
     uv run python scripts/capture_review.py holdings --root data/captures-c5/pilot
     uv run python scripts/capture_review.py funnel --root data/captures-c5/pilot
 
 `summary` prints counts by class, kind, and outcome, captures per UTC day, the longest gap between captures, and
 the delay from the first feed listing to the capture. `sample` draws n phish and n benign captures, runs the checks
-that need no eyes, and writes `sheet.html` and `checks.tsv` for the rest. `checks` reads a filled `checks.tsv` and
+that need no eyes, and writes `sheet.html` and `checks.tsv` for the rest. `--benign` keeps the benign draw to the
+captures whose task came from the named lists, as C5's check 2 needs. `checks` reads a filled `checks.tsv` and
 reports each column, with a Wilson interval for the share of phish that show a live phishing page. `--since` and
 `--until` keep captures that started at or after one UTC time and before another. The U4 week runs from
 2026-11-21T08:41:29Z to 2026-11-28T08:41:29Z (docs/PLAN.md, U4). `holdings` applies the C5 pilot's rule for the stub
@@ -155,11 +156,22 @@ def timeline(rec: dict) -> str:
     return "\n".join(lines) + f"\napi_first: {' '.join(apis)}"
 
 
-def sample(root: Path, seed: int, n: int, out: Path, since: float = 0.0, until: float = math.inf) -> Path:
+def sample(root: Path, seed: int, n: int, out: Path, since: float = 0.0, until: float = math.inf,
+           benign: set[str] | None = None) -> Path:
+    """With benign, the benign draw takes only captures whose task came from one of those lists. A list with no
+    benign capture in the window is an error, so a misspelt name cannot shrink the draw unseen."""
     paths = capture_paths(root, since, until)
     by_label: dict[str, list[Path]] = {"phish": [], "benign": []}
+    benign_lists = set()
     for p in paths:
-        by_label[read(p)["task"]["label"]].append(p)
+        task = read(p)["task"]
+        if task["label"] == "benign":
+            benign_lists.add(task["source"])
+            if benign is not None and task["source"] not in benign:
+                continue
+        by_label[task["label"]].append(p)
+    if benign is not None and (missing := benign - benign_lists):
+        raise SystemExit(f"no benign capture from {', '.join(sorted(missing))}; lists: {', '.join(sorted(benign_lists))}")
     rng = random.Random(seed)
     chosen = [(label, p) for label in ("phish", "benign") for p in rng.sample(by_label[label], min(n, len(by_label[label])))]
     dest = out / f"seed-{seed}"
@@ -174,7 +186,9 @@ def sample(root: Path, seed: int, n: int, out: Path, since: float = 0.0, until: 
         for s in shots:
             shutil.copy(p.parent / s["screenshot"], dest / f"{cid}-{s['trigger']}.jpg")
         loaded = next((s for s in rec["snapshots"] if s["trigger"] == "loaded"), None)
-        title, text = page_text(rec["html"][loaded["html_sha256"]]) if loaded else ("", "")
+        # A snapshot's hash is None when the crawler could not read the page's HTML.
+        doc = rec["html"].get(loaded["html_sha256"]) if loaded else None
+        title, text = page_text(doc) if doc is not None else ("", "")
         fields = [e for e in rec["events"] if e["type"] == "credential_field"]
         rows.append({"id": cid, "label": label, "kind": task["kind"], "source": task["source"], "url": task["url"],
                      "outcome": rec["outcome"], **checks, **{c: "" for c in HAND_COLUMNS}})
@@ -183,7 +197,7 @@ def sample(root: Path, seed: int, n: int, out: Path, since: float = 0.0, until: 
         cards.append(f"""<section id="{cid}"><h2>{cid} {label} {task['kind']} {task['source']} {rec['outcome']}</h2>
 <p>{html.escape(task['url'])}<br>final: {html.escape(str((rec.get('response') or {}).get('url')))} status {html.escape(str((rec.get('response') or {}).get('status')))}</p>
 <p>auto: {html.escape(json.dumps(checks))}</p><div class="shots">{imgs}</div>
-<p><b>title</b> {html.escape(title)}<br><b>text</b> {html.escape(text)}</p><ul>{field_rows}</ul>
+<p><b>title</b> {html.escape(title)}<br><b>text</b> {html.escape(text) if doc is not None else "<i>no saved HTML</i>"}</p><ul>{field_rows}</ul>
 <pre>{html.escape(timeline(rec))}</pre></section>""")
     with (dest / "checks.tsv").open("w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]), delimiter="\t")
@@ -450,6 +464,8 @@ def main() -> None:
     d.add_argument("--out", type=Path, default=Path("runs/capture-review"))
     d.add_argument("--since", type=epoch_ms, default=0.0)
     d.add_argument("--until", type=epoch_ms, default=math.inf)
+    d.add_argument("--benign", type=lambda v: set(v.split(",")), metavar="LISTS",
+                   help="comma-separated benign lists to draw from, such as defillama,esma_casps; default every list")
     c = sub.add_parser("checks")
     c.add_argument("tsv", type=Path)
     h = sub.add_parser("holdings")
@@ -460,7 +476,7 @@ def main() -> None:
     if args.cmd == "summary":
         print(json.dumps(summary(args.root, args.since, args.until), indent=1))
     elif args.cmd == "sample":
-        print(sample(args.root, args.seed, args.n, args.out, args.since, args.until))
+        print(sample(args.root, args.seed, args.n, args.out, args.since, args.until, args.benign))
     elif args.cmd == "holdings":
         print(json.dumps(holdings(args.root), indent=1))
     elif args.cmd == "funnel":
