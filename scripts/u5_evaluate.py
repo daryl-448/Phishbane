@@ -12,9 +12,13 @@ hand labels.
 For each model and each FPR in u5.FPRS, the threshold is set on this split's benign captures by
 evaluate.threshold_at_fpr: a capture is flagged when its risk is strictly above it, and at most that fraction of
 benign captures is. The report gives the TPR with a 95% interval, the achieved FPR, and the benign captures and site
-groups above the threshold, then the same at the val threshold held fixed. The TPR intervals and the paired
-differences (PAIRS) come from PAIRED_BOOTSTRAP replicates that draw benign site groups and phish kit groups with
-replacement and recompute every model's threshold in each. Slice rates have Wilson intervals at both thresholds.
+groups above the threshold, then the same at the shipped threshold held fixed, select.json's from val. The TPR
+intervals and the paired differences (PAIRS) come from PAIRED_BOOTSTRAP replicates that draw benign site groups and
+phish kit groups with replacement and recompute every model's threshold in each. Slice rates have Wilson intervals at
+both thresholds. The benign slices count the benign captures above each threshold among not-found pages, the other
+pages the population filter dropped, and population pages under SHORT_HTML characters.
+
+evaluate() takes other models and pairs, with the thresholds they ship with; scripts/u6_refit.py reports with it.
 
 Writes <runs>/report-<split>.json and <runs>/report-<split>.md. A split in timeline.HELD_OUT needs --allow-test.
 """
@@ -70,16 +74,17 @@ def _above(risk: np.ndarray, groups: np.ndarray, t: float) -> dict:
             "groups_above": len(set(groups[hit]))}
 
 
-def _phish_set(benign: pl.DataFrame, phish: pl.DataFrame, thresholds: dict, replicates: int) -> dict:
+def _phish_set(benign: pl.DataFrame, phish: pl.DataFrame, thresholds: dict, replicates: int, models: tuple[str, ...],
+               pairs: tuple[tuple[str, str], ...]) -> dict:
     """TPR, achieved FPR and benign counts per model and threshold, the paired differences, and the phish slices."""
     out = {"phish": phish.height, "kit_groups": phish["group"].n_unique()}
     if not phish.height:
         return out
-    b, p = ({m: df[m].to_numpy() for m in MODELS} for df in (benign, phish))
+    b, p = ({m: df[m].to_numpy() for m in models} for df in (benign, phish))
     b_groups = benign["group"].to_numpy()
     reps = bootstrap(b, b_groups, p, phish["group"].to_numpy(), replicates)
-    out["models"] = {m: {} for m in MODELS}
-    for m in MODELS:
+    out["models"] = {m: {} for m in models}
+    for m in models:
         for kind, ts in thresholds.items():
             for j, fpr in enumerate(FPRS):
                 t = ts[m][fpr]
@@ -95,7 +100,7 @@ def _phish_set(benign: pl.DataFrame, phish: pl.DataFrame, thresholds: dict, repl
             }
             for j, fpr in enumerate(FPRS)
         }
-        for a, z in PAIRS
+        for a, z in pairs
     }
     slices = {f"feed:{s}": pl.col("source") == s for s in sorted(phish["source"].unique())} | PHISH_SLICES
     out["slices"] = {}
@@ -103,7 +108,7 @@ def _phish_set(benign: pl.DataFrame, phish: pl.DataFrame, thresholds: dict, repl
         rows = phish.filter(where)
         out["slices"][name] = {"phish": rows.height} | {
             m: {f"{kind}@{fpr:g}": share(rows[m].to_numpy() > ts[m][fpr]) for kind, ts in thresholds.items() for fpr in FPRS}
-            for m in MODELS
+            for m in models
         }
     return out
 
@@ -117,18 +122,20 @@ def read_labels(path: Path) -> pl.DataFrame:
     return labels
 
 
-def evaluate(scores: pl.DataFrame, val_thresholds: dict, labels: pl.DataFrame | None = None,
-             replicates: int = PAIRED_BOOTSTRAP) -> dict:
-    """The report of one split. val_thresholds is select.json's `thresholds`."""
+def evaluate(scores: pl.DataFrame, shipped: dict, labels: pl.DataFrame | None = None,
+             replicates: int = PAIRED_BOOTSTRAP, models: tuple[str, ...] = MODELS,
+             pairs: tuple[tuple[str, str], ...] = PAIRS) -> dict:
+    """The report of one split on the risk columns models. shipped holds each model's thresholds in the shape of
+    select.json's `thresholds`."""
     pop = scores.filter(pl.col("drop").is_null())
     benign = pop.filter(pl.col("y") == 0)
     thresholds = {
-        "fixed": {m: {fpr: threshold_at_fpr(benign[m].to_numpy(), fpr) for fpr in FPRS} for m in MODELS},
-        "val": {m: {fpr: val_thresholds[m][f"{fpr:g}"]["threshold"] for fpr in FPRS} for m in MODELS},
+        "fixed": {m: {fpr: threshold_at_fpr(benign[m].to_numpy(), fpr) for fpr in FPRS} for m in models},
+        "shipped": {m: {fpr: shipped[m][f"{fpr:g}"]["threshold"] for fpr in FPRS} for m in models},
     }
     sets = {"feed": pop.filter(pl.col("y") == 1)}
     dropped = scores.filter(pl.col("drop").is_not_null()).group_by("y", "drop").len().sort("y", "drop")
-    report = {"benign": benign.height, "site_groups": benign["group"].n_unique(),
+    report = {"models": list(models), "benign": benign.height, "site_groups": benign["group"].n_unique(),
               "dropped": {f"{('benign', 'phish')[y]}:{d}": n for y, d, n in dropped.iter_rows()}}
     if labels is not None:
         known = labels.join(scores.select("task_id", "y", "drop"), on="task_id", how="left")
@@ -141,24 +148,27 @@ def evaluate(scores: pl.DataFrame, val_thresholds: dict, labels: pl.DataFrame | 
         for name, wanted in [("credential", ["credential"]), ("credential_or_unsure", ["credential", "unsure"])]:
             ids = labels.filter(pl.col("label").is_in(wanted))["task_id"]
             sets[name] = sets["feed"].filter(pl.col("task_id").is_in(ids.implode()))
-    report["thresholds"] = {kind: {m: {f"{fpr:g}": t for fpr, t in ts[m].items()} for m in MODELS}
+    report["thresholds"] = {kind: {m: {f"{fpr:g}": t for fpr, t in ts[m].items()} for m in models}
                             for kind, ts in thresholds.items()}
+    all_benign = scores.filter(pl.col("y") == 0)
     benign_slices = {
-        "notfound": scores.filter((pl.col("y") == 0) & (pl.col("kind") == "notfound")),
+        "notfound": all_benign.filter(pl.col("kind") == "notfound"),
+        "dropped": all_benign.filter(pl.col("drop").is_not_null() & (pl.col("kind") != "notfound")),
         "under_11000": benign.filter(pl.col("html_length") < SHORT_HTML),
     }
     report["benign_slices"] = {
         name: {"benign": rows.height, "site_groups": rows["group"].n_unique()} | {
             m: {f"{kind}@{fpr:g}": _above(rows[m].to_numpy(), rows["group"].to_numpy(), ts[m][fpr])
                 for kind, ts in thresholds.items() for fpr in FPRS}
-            for m in MODELS
+            for m in models
         }
         for name, rows in benign_slices.items()
     }
     low = FPRS[0]
     report[f"flagged_benign@{low:g}"] = sorted(benign.filter(pl.any_horizontal(
-        pl.col(m) > thresholds["fixed"][m][low] for m in MODELS))["task_id"].to_list())
-    report["phish_sets"] = {name: _phish_set(benign, phish, thresholds, replicates) for name, phish in sets.items()}
+        pl.col(m) > thresholds["fixed"][m][low] for m in models))["task_id"].to_list())
+    report["phish_sets"] = {name: _phish_set(benign, phish, thresholds, replicates, models, pairs)
+                            for name, phish in sets.items()}
     return json_safe(report)
 
 
@@ -168,40 +178,41 @@ def _ci(x: dict) -> str:
 
 def markdown(report: dict, title: str) -> str:
     fprs = [f"{f:g}" for f in FPRS]
+    models = report["models"]
     lines = [f"# {title}", "",
              f"{report['benign']} population benign captures in {report['site_groups']} site groups set each "
              "threshold. TPR intervals and differences come from a bootstrap over benign site groups and phish kit "
              "groups that resets the threshold in each replicate. Above: benign captures (site groups) above the "
-             "threshold. At val: the val threshold held fixed.", ""]
+             "threshold. Shipped: the threshold the model ships with, held fixed.", ""]
     for name, s in report["phish_sets"].items():
         lines += [f"## Phish: {name} ({s['phish']} captures, {s['kit_groups']} kit groups)", ""]
         if "models" not in s:
             continue
-        head = ["model"] + [f"{h}@{f}" for f in fprs for h in ("TPR", "FPR", "above")] + [f"at val {f}: TPR, FPR" for f in fprs]
+        head = ["model"] + [f"{h}@{f}" for f in fprs for h in ("TPR", "FPR", "above")] + [f"shipped {f}: TPR, FPR" for f in fprs]
         lines += ["| " + " | ".join(head) + " |", "|" + " --- |" * len(head)]
         for m, r in s["models"].items():
             cells = [m]
             for f in fprs:
                 x = r[f"fixed@{f}"]
                 cells += [_ci(x), f"{x['fpr']:.5f}", f"{x['benign_above']} ({x['groups_above']})"]
-            cells += [f"{r[f'val@{f}']['tpr']:.3f}, {r[f'val@{f}']['fpr']:.5f}" for f in fprs]
+            cells += [f"{r[f'shipped@{f}']['tpr']:.3f}, {r[f'shipped@{f}']['fpr']:.5f}" for f in fprs]
             lines.append("| " + " | ".join(cells) + " |")
         lines += ["", "| difference | " + " | ".join(f"TPR@{f}" for f in fprs) + " |", "|" + " --- |" * (1 + len(fprs))]
         for pair, d in s["paired"].items():
             lines.append(f"| {pair} | " + " | ".join(
                 f"{d[f]['diff']:+.3f} [{d[f]['ci95'][0]:+.3f}, {d[f]['ci95'][1]:+.3f}]" for f in fprs) + " |")
-        lines += ["", "| slice | phish | " + " | ".join(f"{m} TPR@{'/'.join(fprs)}" for m in MODELS) + " |",
-                  "|" + " --- |" * (2 + len(MODELS))]
+        lines += ["", "| slice | phish | " + " | ".join(f"{m} TPR@{'/'.join(fprs)}" for m in models) + " |",
+                  "|" + " --- |" * (2 + len(models))]
         for slice_, r in s["slices"].items():
             rates = ["/".join("-" if r[m][f"fixed@{f}"]["rate"] is None else f"{r[m][f'fixed@{f}']['rate']:.3f}"
-                              for f in fprs) for m in MODELS]
+                              for f in fprs) for m in models]
             lines.append(f"| {slice_} | {r['phish']} | " + " | ".join(rates) + " |")
         lines.append("")
     lines += ["## Benign slices at the population thresholds", "",
-              "| slice | benign (groups) | " + " | ".join(f"{m} above@{'/'.join(fprs)}" for m in MODELS) + " |",
-              "|" + " --- |" * (2 + len(MODELS))]
+              "| slice | benign (groups) | " + " | ".join(f"{m} above@{'/'.join(fprs)}" for m in models) + " |",
+              "|" + " --- |" * (2 + len(models))]
     for slice_, r in report["benign_slices"].items():
-        counts = ["/".join(str(r[m][f"fixed@{f}"]["benign_above"]) for f in fprs) for m in MODELS]
+        counts = ["/".join(str(r[m][f"fixed@{f}"]["benign_above"]) for f in fprs) for m in models]
         lines.append(f"| {slice_} | {r['benign']} ({r['site_groups']}) | " + " | ".join(counts) + " |")
     return "\n".join(lines) + "\n"
 

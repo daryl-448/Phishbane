@@ -87,19 +87,20 @@ def scores_frame(benign, phish, benign_groups=None, phish_groups=None, **extra):
     }, schema_overrides={"drop": pl.String, "y": pl.Int8})
 
 
-def val_thresholds(t):
+def shipped_thresholds(t):
     return {m: {f"{fpr:g}": {"threshold": t} for fpr in u5.FPRS} for m in u5.MODELS}
 
 
 def test_thresholds_flag_strictly_above_and_at_most_the_fraction_as_evaluate_does():
     benign = np.r_[np.zeros(995), np.ones(5)]
-    report = u5_evaluate.evaluate(scores_frame(benign, [0.0, 1.0, 2.0]), val_thresholds(0.5), replicates=20)
+    report = u5_evaluate.evaluate(scores_frame(benign, [0.0, 1.0, 2.0]), shipped_thresholds(0.5), replicates=20)
     fixed = report["phish_sets"]["feed"]["models"]["event"]
     assert report["thresholds"]["fixed"]["event"] == {f"{f:g}": evaluate.threshold_at_fpr(benign, f) for f in u5.FPRS}
     # At 1e-3 one benign capture may be above, and the 5 tied at 1.0 cannot all be, so the threshold is 1.0.
     assert (fixed["fixed@0.001"]["threshold"], fixed["fixed@0.001"]["benign_above"], fixed["fixed@0.001"]["tpr"]) == (1.0, 0, 1 / 3)
     assert (fixed["fixed@0.01"]["threshold"], fixed["fixed@0.01"]["fpr"], fixed["fixed@0.01"]["tpr"]) == (0.0, 0.005, 2 / 3)
-    assert (fixed["val@0.01"]["threshold"], fixed["val@0.01"]["benign_above"], fixed["val@0.01"]["tpr"]) == (0.5, 5, 2 / 3)
+    shipped = fixed["shipped@0.01"]
+    assert (shipped["threshold"], shipped["benign_above"], shipped["tpr"]) == (0.5, 5, 2 / 3)
 
 
 def test_u5_fit_thresholds_use_the_same_rule_on_population_benign_captures():
@@ -132,7 +133,7 @@ def test_the_bootstrap_draws_whole_kit_groups_of_phish():
 
 def test_identical_models_differ_by_exactly_zero():
     rng = np.random.default_rng(0)
-    report = u5_evaluate.evaluate(scores_frame(rng.random(500), rng.random(50) + 0.5), val_thresholds(0.9), replicates=50)
+    report = u5_evaluate.evaluate(scores_frame(rng.random(500), rng.random(50) + 0.5), shipped_thresholds(0.9), replicates=50)
     for pair in report["phish_sets"]["feed"]["paired"].values():
         assert all(d == {"diff": 0.0, "ci95": [0.0, 0.0]} for d in pair.values())
 
@@ -244,7 +245,8 @@ def test_u5_fit_and_evaluate_run_end_to_end_on_fixture_files(tmp_path, capsys):
     assert set(sets["feed"]["paired"]) == {"event - static-timeline", "static-timeline - static-at-load",
                                            "event - stage1-at-load"}
     assert sets["feed"]["slices"]["credential_field"]["phish"] + sets["feed"]["slices"]["no_credential_field"]["phish"] == 15
-    assert report["benign_slices"]["notfound"]["benign"] == 1
+    assert report["models"] == list(u5.MODELS)
+    assert (report["benign_slices"]["notfound"]["benign"], report["benign_slices"]["dropped"]["benign"]) == (1, 0)
     assert "| event |" in (out / "report-val.md").read_text()
 
 
