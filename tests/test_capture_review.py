@@ -516,6 +516,8 @@ def test_holdings_join_captures_that_share_a_key_through_another_capture(tmp_pat
 
 def test_wilson_bounds_stay_within_0_and_1():
     assert cr.wilson(0, 1007)[0] == 0.0 and cr.wilson(1007, 1007)[1] == 1.0
+    # Float rounding can leave 0 of n a tiny positive lower bound, as 0 of 873 gave 4.3e-19 in the C5 week.
+    assert all(cr.wilson(0, n)[0] == 0.0 and cr.wilson(n, n)[1] == 1.0 for n in range(1, 5001))
     assert all(0.0 <= lo <= hi <= 1.0 for n in range(1, 101) for k in range(n + 1) for lo, hi in [cr.wilson(k, n)])
 
 
