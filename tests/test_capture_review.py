@@ -305,8 +305,8 @@ def test_holdings_count_each_arms_captures_by_source_whatever_their_outcome(tmp_
     }
 
 
-def stub_call(t, method, src="stub", type_="stub_call", answer="reject"):
-    return {"t": t, "src": src, "doc": None, "type": type_, "method": method, "answer": answer}
+def stub_call(t, method, src="stub", type_="stub_call", answer="reject", top=True):
+    return {"t": t, "src": src, "doc": None, "type": type_, "method": method, "answer": answer, "top": top}
 
 
 def test_holdings_count_the_captures_whose_stub_got_a_reaching_call_apart_from_the_rule(tmp_path):
@@ -520,3 +520,144 @@ def test_funnel_counts_a_capture_whose_fields_are_missing_and_skips_malformed_ev
 
 def test_funnel_counts_a_connection_by_the_methods_the_crawler_counts():
     assert cr.CONNECTS == crawl.CONNECTS
+
+
+def wallet_capture(task_id, label, events, outcome="loaded"):
+    """A protocol version 2 capture with these events, in the order the crawler recorded them."""
+    rec = wallet_record(task_id, label, False, [], outcome)
+    rec["events"] = [page(0, "doc_start", url=f"https://{task_id}.test/", top=True), *events]
+    return rec
+
+
+def request(t, method, **kw):
+    return page(t, "wallet_request", surface="window.ethereum", method=method, **kw)
+
+
+def test_auto_checks_list_each_stub_call_with_no_wallet_request_of_the_same_top_and_method():
+    frame = {"doc": "d2"}
+    events = [
+        page(1, "doc_start", url="https://frame.test/", top=False) | frame,
+        request(2, "eth_requestAccounts"), stub_call(3, "eth_requestAccounts", answer="result"),
+        # The hook saw this call in a frame, and the stub answered it in the top document.
+        request(4, "personal_sign") | frame, stub_call(5, "personal_sign"),
+        # Two calls that reached the frame's stub past the hook, and a third call that the hook saw twice.
+        stub_call(6, "eth_chainId", answer="result", top=False), stub_call(7, "eth_chainId", answer="result", top=False),
+        request(8, "eth_accounts"), stub_call(9, "eth_accounts", answer="result"), stub_call(10, "eth_accounts", answer="result"),
+    ]
+    rec = wallet_capture("w", "phish", events)
+    assert cr.auto_checks(rec)["unmatched_stub_calls"] == "eth_accounts@top eth_chainId@frame*2 personal_sign@top"
+    assert sorted((e["method"], e["top"]) for e in crawl.unmatched_stub_calls(rec["events"])) == [
+        ("eth_accounts", True), ("eth_chainId", False), ("eth_chainId", False), ("personal_sign", True)]
+    # Events a page could write, whose doc, top, or method is no name, read as missing and do not raise.
+    rec["events"] += [page(11, "doc_start", top=True) | {"doc": 3}, request(12, ["eth_sendTransaction"]) | {"doc": None},
+                      stub_call(13, ["eth_sendTransaction"], top="yes"), stub_call(14, "eth_sign", src="page")]
+    assert cr.auto_checks(rec)["unmatched_stub_calls"] == "None@unknown eth_accounts@top eth_chainId@frame*2 personal_sign@top"
+
+
+def test_auto_checks_list_the_wallet_requests_other_than_reads_recorded_before_the_connect_click():
+    events = [
+        request(1, "eth_accounts"), request(2, "eth_chainId"), request(3, "wallet_getCapabilities"), request(4, "net_version"),
+        request(5, "eth_call"), request(6, "wallet_addEthereumChain"), request(7, "eth_requestAccounts"),
+        # The page's clock says this request came after the click, and the record puts it before.
+        request(30, "eth_signTypedData_v4"),
+        click(20, "connect") | {"error": TIMEOUT}, click(21, "wallet"),
+        # The record's order decides, so a request recorded after the click passes whatever its time.
+        request(19, "wallet_requestPermissions"), request(22, "eth_sendTransaction"), request(23, "eth_accounts"),
+    ]
+    checks = cr.auto_checks(wallet_capture("w", "phish", events))
+    assert checks["requests_before_click"] == "eth_requestAccounts eth_signTypedData_v4 wallet_addEthereumChain"
+    assert checks["wallet_step"] is True
+    clean = [request(1, "eth_accounts"), click(2, "connect"), request(3, "eth_requestAccounts"), request(4, "eth_sendTransaction")]
+    assert cr.auto_checks(wallet_capture("w", "phish", clean))["requests_before_click"] == ""
+
+
+@pytest.mark.parametrize("events, step", [
+    ([request(1, "eth_requestAccounts")], False),
+    ([request(1, "eth_requestAccounts"), click(2, "connect")], False),
+    ([click(1, "connect"), request(2, ["eth_requestAccounts"]), page(3, "wallet_request"), probe(4)], False),
+    # The page connected on load, and the crawler clicked a claim control with no connect click.
+    ([request(1, "eth_requestAccounts"), click(2, "claim"), request(3, "eth_sendTransaction")], False),
+    ([click(1, "connect") | {"error": TIMEOUT}, click(2, "wallet"), request(3, "eth_accounts")], True),
+])
+def test_auto_checks_find_a_wallet_step_only_in_a_wallet_request_recorded_after_the_connect_click(events, step):
+    checks = cr.auto_checks(wallet_capture("w", "phish", events))
+    assert checks["wallet_step"] is step
+    # A capture without a wallet step is counted on its own, so its requests have no order to check.
+    assert checks["requests_before_click"] == ""
+
+
+def fill(path, values):
+    """Fill a drawn checks.tsv, by task id, with each row's hand columns."""
+    with path.open() as f:
+        rows = list(csv.DictReader(f, delimiter="\t"))
+    for r in rows:
+        r.update(values.get(r["id"].split("-", 1)[1], {}))
+    with path.open("w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0]), delimiter="\t")
+        w.writeheader()
+        w.writerows(rows)
+    return rows
+
+
+def test_sample_draws_a_wallet_sheet_from_protocol_version_2_records_and_stops_on_a_window_of_both(tmp_path):
+    for i in range(2):
+        write(tmp_path / "u4", record(f"p{i}", "phish", [page(1, "doc_start")]))
+        write(tmp_path / "u4", record(f"b{i}", "benign", [page(1, "doc_start")]))
+        write(tmp_path / "c5", wallet_record(f"p{i}", "phish", False, ["eth_accounts"]))
+        write(tmp_path / "c5", wallet_record(f"b{i}", "benign", True, []))
+
+    def header(root, out):
+        dest = cr.sample(root, seed=1, n=2, out=tmp_path / out)
+        return next(csv.reader((dest / "checks.tsv").open(), delimiter="\t"))
+
+    common = ["id", "label", "kind", "source", "url", "outcome",
+              "click_before_input", "no_value_in_instrument_events", "page_times_ordered", "value_seen_in"]
+    assert header(tmp_path / "u4", "u4") == [*common, "screenshot_matches_html", "visible_fields_have_events", "live_phish", "note"]
+    assert header(tmp_path / "c5", "c5") == [
+        *common, "wallet_step", "unmatched_stub_calls", "requests_before_click",
+        "screenshot_matches_html", "visible_secret_fields_have_events", "live_scam", "threat", "note"]
+    write(tmp_path / "c5", record("u4", "phish", [page(1, "doc_start")]))
+    with pytest.raises(SystemExit, match=r"protocols \[1, 2\]"):
+        cr.sample(tmp_path / "c5", seed=1, n=2, out=tmp_path / "both")
+
+
+def test_checks_report_a_wallet_sheet_with_its_captures_without_a_wallet_step_threats_and_mismatches(tmp_path):
+    write(tmp_path, wallet_capture("drained", "phish", [
+        click(1, "connect"), request(2, "eth_requestAccounts"), stub_call(3, "eth_requestAccounts", answer="result"),
+        stub_call(4, "eth_chainId", answer="result", top=False),
+    ]))
+    write(tmp_path, wallet_capture("early", "phish", [
+        request(1, "eth_requestAccounts"), stub_call(2, "eth_requestAccounts", answer="result"), click(3, "connect"),
+        request(4, "eth_sendTransaction"), stub_call(5, "eth_sendTransaction"),
+    ]))
+    write(tmp_path, wallet_capture("dead", "phish", [], outcome="nav_error"))
+    write(tmp_path, wallet_capture("dapp", "benign", [click(1, "connect"), request(2, "eth_requestAccounts"),
+                                                      stub_call(3, "eth_requestAccounts", answer="result")]))
+    write(tmp_path, wallet_capture("news", "benign", [request(1, "eth_accounts"), stub_call(2, "eth_accounts", answer="result")]))
+    write(tmp_path, wallet_capture("blog", "benign", []))
+    dest = cr.sample(tmp_path, seed=1, n=3, out=tmp_path / "out")
+    ok = {"screenshot_matches_html": "y", "visible_secret_fields_have_events": "y"}
+    rows = fill(dest / "checks.tsv", {
+        "drained": ok | {"live_scam": "y", "threat": "drainer"}, "early": ok | {"live_scam": "y", "threat": "drainer"},
+        "dead": ok | {"live_scam": "n", "threat": "none", "note": "Cloudflare interstitial"},
+        "dapp": ok | {"threat": "none"}, "news": ok | {"screenshot_matches_html": "n", "threat": "none"},
+        "blog": ok | {"threat": "none"},
+    })
+    ids = {r["id"].split("-", 1)[1]: r["id"] for r in rows}
+    report = cr.checks(dest / "checks.tsv")
+    assert report["wallet_step"] == {"True": 3, "False": 3}
+    assert report["without_wallet_step"] == {"phish": 1, "benign": 2}
+    assert report["unmatched_stub_calls"] == {"": 5, "eth_chainId@frame": 1}
+    assert report["requests_before_click"] == {"": 5, "eth_requestAccounts": 1}
+    assert report["threat"] == {"phish": {"drainer": 2, "none": 1}, "benign": {"none": 3}}
+    assert (report["live_scam"]["live"], report["live_scam"]["checked"]) == (2, 3)
+    assert report["live_scam"]["wilson95"] == pytest.approx((0.2077, 0.9385), abs=1e-4)
+    assert sorted(report["mismatches"], key=lambda m: m["id"]) == sorted([
+        {"id": ids["drained"], "failed": ["unmatched_stub_calls"], "note": ""},
+        {"id": ids["early"], "failed": ["requests_before_click"], "note": ""},
+        {"id": ids["dead"], "failed": [], "note": "Cloudflare interstitial"},
+        {"id": ids["news"], "failed": ["screenshot_matches_html"], "note": ""},
+    ], key=lambda m: m["id"])
+    fill(dest / "checks.tsv", {"blog": {"threat": "phishing"}})
+    with pytest.raises(SystemExit, match=f"{ids['blog']} phishing"):
+        cr.checks(dest / "checks.tsv")

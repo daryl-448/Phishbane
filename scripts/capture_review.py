@@ -9,7 +9,8 @@
 `summary` prints counts by class, kind, and outcome, captures per UTC day, the longest gap between captures, and
 the delay from the first feed listing to the capture. `sample` draws n phish and n benign captures, runs the checks
 that need no eyes, and writes `sheet.html` and `checks.tsv` for the rest. `--benign` keeps the benign draw to the
-captures whose task came from the named lists, as C5's check 2 needs. `checks` reads a filled `checks.tsv` and
+captures whose task came from the named lists, as C5's check 2 needs. Records of capture protocol version 2 get C5's
+sheet, which adds the wallet checks and the hand-checked threat class. `checks` reads a filled `checks.tsv` and
 reports each column, with a Wilson interval for the share of phish that show a live phishing page. `--since` and
 `--until` keep captures that started at or after one UTC time and before another. The U4 week runs from
 2026-11-21T08:41:29Z to 2026-11-28T08:41:29Z (docs/PLAN.md, U4). `holdings` applies the C5 pilot's rule for the stub
@@ -34,13 +35,15 @@ from pathlib import Path
 
 from selectolax.lexbor import LexborHTMLParser
 
-from antiphish.views import reg_domain, url_host
+from antiphish.views import THREATS, reg_domain, url_host
 
 # What the crawler types (capture/livecapture/crawl.py), and the marker it writes in place of a typed value.
 SYNTHETIC = re.compile(r"[a-z]{10}@example\.com|4111111111111111|\[typed\]")
 # Page events whose fields come from instrument.js alone. doc_start and submit carry URLs that the page controls.
 OWN_FIELDS = {"credential_field", "focus", "input", "mutations", "api_first", "counts", "dom_ready", "load", "pagehide"}
 HAND_COLUMNS = ["screenshot_matches_html", "visible_fields_have_events", "live_phish", "note"]
+# C5's check 2 on protocol version 2 records: wallet-secret fields, a live scam page, and the threat class of DESIGN.md.
+WALLET_HAND_COLUMNS = ["screenshot_matches_html", "visible_secret_fields_have_events", "live_scam", "threat", "note"]
 
 
 def capture_paths(root: Path, since: float = 0.0, until: float = math.inf) -> list[Path]:
@@ -116,7 +119,8 @@ def summary(root: Path, since: float = 0.0, until: float = math.inf) -> dict:
 
 
 def auto_checks(rec: dict) -> dict:
-    """The gate's checks that need no eyes. None means the capture has nothing to check."""
+    """The gate's checks that need no eyes, and for a protocol version 2 record, wallet_checks too. None means the
+    capture has nothing to check."""
     events = rec["events"]
     clicks = [e["t"] for e in events if e["src"] == "crawler" and e["type"] == "click"]
     inputs = [e["t"] for e in events if e["src"] == "page" and e["type"] == "input"]
@@ -135,7 +139,7 @@ def auto_checks(rec: dict) -> dict:
         "no_value_in_instrument_events": not SYNTHETIC.search(json.dumps(own)),
         "page_times_ordered": all(ts == sorted(ts) for ts in by_doc.values()),
         "value_seen_in": " ".join(sorted(echoed)),
-    }
+    } | (wallet_checks(events) if rec["schema"] == 2 else {})
 
 
 def page_text(doc: str, chars: int = 400) -> tuple[str, str]:
@@ -159,12 +163,16 @@ def timeline(rec: dict) -> str:
 def sample(root: Path, seed: int, n: int, out: Path, since: float = 0.0, until: float = math.inf,
            benign: set[str] | None = None) -> Path:
     """With benign, the benign draw takes only captures whose task came from one of those lists. A list with no
-    benign capture in the window is an error, so a misspelt name cannot shrink the draw unseen."""
+    benign capture in the window is an error, so a misspelt name cannot shrink the draw unseen. The records' schema
+    picks the sheet: protocol version 2 records, C5's, get the wallet checks and WALLET_HAND_COLUMNS. A window that
+    holds records of both protocols is an error, because one sheet cannot hold both checks."""
     paths = capture_paths(root, since, until)
     by_label: dict[str, list[Path]] = {"phish": [], "benign": []}
-    benign_lists = set()
+    benign_lists, schemas = set(), set()
     for p in paths:
-        task = read(p)["task"]
+        rec = read(p)
+        task = rec["task"]
+        schemas.add(rec["schema"])
         if task["label"] == "benign":
             benign_lists.add(task["source"])
             if benign is not None and task["source"] not in benign:
@@ -172,6 +180,9 @@ def sample(root: Path, seed: int, n: int, out: Path, since: float = 0.0, until: 
         by_label[task["label"]].append(p)
     if benign is not None and (missing := benign - benign_lists):
         raise SystemExit(f"no benign capture from {', '.join(sorted(missing))}; lists: {', '.join(sorted(benign_lists))}")
+    if len(schemas) > 1:
+        raise SystemExit(f"the window holds records of capture protocols {sorted(schemas)}; draw from one with --since and --until")
+    hand = WALLET_HAND_COLUMNS if schemas == {2} else HAND_COLUMNS
     rng = random.Random(seed)
     chosen = [(label, p) for label in ("phish", "benign") for p in rng.sample(by_label[label], min(n, len(by_label[label])))]
     dest = out / f"seed-{seed}"
@@ -191,7 +202,7 @@ def sample(root: Path, seed: int, n: int, out: Path, since: float = 0.0, until: 
         title, text = page_text(doc) if doc is not None else ("", "")
         fields = [e for e in rec["events"] if e["type"] == "credential_field"]
         rows.append({"id": cid, "label": label, "kind": task["kind"], "source": task["source"], "url": task["url"],
-                     "outcome": rec["outcome"], **checks, **{c: "" for c in HAND_COLUMNS}})
+                     "outcome": rec["outcome"], **checks, **{c: "" for c in hand}})
         imgs = "".join(f'<figure><img src="{cid}-{s["trigger"]}.jpg"><figcaption>{s["trigger"]}</figcaption></figure>' for s in shots)
         field_rows = "".join(f"<li>{html.escape(json.dumps({k: f.get(k) for k in ('kind', 'visible', 'via', 'type', 'name', 'path')}))}</li>" for f in fields)
         cards.append(f"""<section id="{cid}"><h2>{cid} {label} {task['kind']} {task['source']} {rec['outcome']}</h2>
@@ -430,19 +441,96 @@ def funnel(root: Path) -> dict:
     }
 
 
+# Wallet calls that read and ask the user nothing, which C5's check 2 lets come before the connect click: the eth_
+# methods other than the account request, sends, signatures, and decryption, and the net_, web3_, and wallet_get calls.
+READ_ONLY = re.compile(r"eth_(?!requestAccounts$|send|sign|decrypt$|getEncryptionPublicKey$)\w+|net_\w+|web3_\w+|wallet_get\w+")
+WHERE = {True: "top", False: "frame"}
+
+
+def tally(names) -> str:
+    """Each name once, sorted, with `*n` when it occurs n > 1 times."""
+    return " ".join(name + (f"*{n}" if n > 1 else "") for name, n in sorted(Counter(names).items()))
+
+
+def unmatched_stub_calls(events: list[dict]) -> list[str]:
+    """`method@top` or `method@frame` for each stub call with no wallet_request of the same top and method, counted as
+    multisets, as crawl.py's unmatched_stub_calls counts them: calls that reached the stub past the hook. A page
+    event's top is its document's doc_start top. A page can write events of any shape, so a top that is not a bool or
+    a doc or method that is not a string reads as missing."""
+    def text(e: dict, key: str) -> str | None:
+        return e[key] if isinstance(e.get(key), str) else None
+
+    def top(e: dict) -> bool | None:
+        return e["top"] if isinstance(e.get("top"), bool) else None
+
+    tops = {text(e, "doc"): top(e) for e in events if e.get("src") == "page" and e.get("type") == "doc_start"}
+    hooked = Counter((tops.get(text(e, "doc")), text(e, "method"))
+                     for e in events if e.get("src") == "page" and e.get("type") == "wallet_request")
+    missed = []
+    for e in events:
+        if e.get("src") == "stub" and e.get("type") == "stub_call":
+            key = (top(e), text(e, "method"))
+            if hooked[key]:
+                hooked[key] -= 1
+            else:
+                missed.append(f"{key[1]}@{WHERE.get(key[0], 'unknown')}")
+    return missed
+
+
+def wallet_checks(events: list[dict]) -> dict:
+    """C5's check 2 on the wallet step. The connect click is the crawler's wallet_click of step `connect`, whether or
+    not Playwright reported it as failed. `wallet_step` is whether a wallet request is recorded after that click; a
+    capture without one is counted on its own. `unmatched_stub_calls` tallies unmatched_stub_calls. In a capture with
+    a wallet step, `requests_before_click` tallies the methods of the wallet requests recorded before the click, in the
+    record's event order, other than READ_ONLY calls."""
+    click = next((i for i, e in enumerate(events) if wallet_click("connect")(e)), None)
+    requests = [(i, e["method"]) for i, e in enumerate(events) if FUNNEL_STEPS["wallet_request"](e)]
+    step = click is not None and any(i > click for i, _ in requests)
+    return {
+        "wallet_step": step,
+        "unmatched_stub_calls": tally(unmatched_stub_calls(events)),
+        "requests_before_click": tally(m for i, m in requests if step and i < click and not READ_ONLY.fullmatch(m)),
+    }
+
+
+# How each of a wallet sheet's auto columns shows a mismatch of C5's check 2.
+WALLET_MISMATCHES = {
+    "no_value_in_instrument_events": lambda v: v == "False",
+    "unmatched_stub_calls": bool,
+    "requests_before_click": bool,
+}
+
+
 def checks(path: Path) -> dict:
+    """Counts of each check column and the share of phish that show a live page, with its Wilson interval. A wallet
+    sheet, C5's, also counts by label the captures without a wallet step and the hand-checked threat classes, and lists
+    with each mismatch the columns that failed. A threat outside THREATS is an error."""
     with path.open() as f:
         rows = list(csv.DictReader(f, delimiter="\t"))
+    wallet = "wallet_step" in rows[0]
+    hand = WALLET_HAND_COLUMNS if wallet else HAND_COLUMNS
     report = {}
     for col in ["click_before_input", "no_value_in_instrument_events", "page_times_ordered", "value_seen_in",
-                *HAND_COLUMNS[:2]]:
+                *(["wallet_step", "unmatched_stub_calls", "requests_before_click"] if wallet else []), *hand[:2]]:
         report[col] = dict(Counter(r[col] for r in rows))
-    phish = [r for r in rows if r["label"] == "phish" and r["live_phish"] in {"y", "n"}]
-    k = sum(r["live_phish"] == "y" for r in phish)
-    report["live_phish"] = {"live": k, "checked": len(phish), "share": k / len(phish) if phish else None,
-                            "wilson95": wilson(k, len(phish))}
-    report["mismatches"] = [{"id": r["id"], "note": r["note"]} for r in rows
-                            if r["note"] or "n" in (r["screenshot_matches_html"], r["visible_fields_have_events"])]
+    live = hand[2]
+    phish = [r for r in rows if r["label"] == "phish" and r[live] in {"y", "n"}]
+    k = sum(r[live] == "y" for r in phish)
+    report[live] = {"live": k, "checked": len(phish), "share": k / len(phish) if phish else None,
+                    "wilson95": wilson(k, len(phish))}
+    if not wallet:
+        report["mismatches"] = [{"id": r["id"], "note": r["note"]} for r in rows
+                                if r["note"] or "n" in (r["screenshot_matches_html"], r["visible_fields_have_events"])]
+        return report
+    if bad := [f"{r['id']} {r['threat']}" for r in rows if r["threat"] and r["threat"] not in THREATS]:
+        raise SystemExit(f"threat must be one of {', '.join(THREATS)}: {', '.join(bad)}")
+    report["without_wallet_step"] = dict(Counter(r["label"] for r in rows if r["wallet_step"] == "False"))
+    report["threat"] = {label: dict(Counter(r["threat"] for r in rows if r["label"] == label)) for label in ("phish", "benign")}
+
+    def failed(r: dict) -> list[str]:
+        return [c for c in hand[:2] if r[c] == "n"] + [c for c, shows in WALLET_MISMATCHES.items() if shows(r[c])]
+
+    report["mismatches"] = [{"id": r["id"], "failed": failed(r), "note": r["note"]} for r in rows if r["note"] or failed(r)]
     return report
 
 
