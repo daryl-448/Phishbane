@@ -76,6 +76,18 @@ def test_heldout_scoring_refuses_without_the_joined_labels_even_with_the_flag(tm
     assert not out.exists()
 
 
+def test_heldout_scoring_refuses_joined_labels_with_a_verdict_outside_the_set(tmp_path):
+    present = tmp_path / "labels-legit-crypto.tsv"
+    present.write_text("page_id\tverdict_codex\tverdict_claude\tnote_codex\tnote_claude\n"
+                       f"{LEGIT}site0.com\tok\tunreviewed\t\t\n")
+    out = tmp_path / "out"
+
+    with pytest.raises(SystemExit, match="verdict_claude"):
+        c6_static.main(["score", "--part", "heldout", "--allow-heldout", "--labels", str(present), "--out", str(out),
+                        *absent_inputs(tmp_path)])
+    assert not out.exists()
+
+
 @pytest.mark.parametrize("existing", c6_static.OUTPUTS)
 def test_score_refuses_to_overwrite_any_output_before_reading_anything(tmp_path, existing):
     (tmp_path / existing).write_text("earlier")

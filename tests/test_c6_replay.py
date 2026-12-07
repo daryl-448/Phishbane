@@ -16,6 +16,7 @@ from test_timeline import timeline
 
 TRAIN, VAL, TEST = c6.SPLITS["train"], c6.SPLITS["val"], c6.SPLITS["test"]
 HOUR = 3_600_000.0
+MINUTE = 60_000.0
 
 
 def list_id(split: str, prefix: str) -> str:
@@ -73,7 +74,8 @@ SPLITS = {"t-home": "train", "t-child": "train", LIST_JOINED: "train", LIST_ALON
 
 
 def run(*argv, root, out, manifest):
-    c6_replay.main([*argv, "--root", str(root), "--out", str(out), "--manifest", str(manifest), "--workers", "2"])
+    c6_replay.main([*argv, "--root", str(root), "--out", str(out), "--manifest", str(manifest),
+                    "--test-manifest", str(manifest.with_name("manifest-test.tsv")), "--workers", "2"])
 
 
 @pytest.fixture
@@ -118,7 +120,7 @@ def test_the_manifest_lists_every_capture_with_a_split_refuses_to_overwrite_and_
     assert manifest.read_text().splitlines() == lines
 
     run("manifest", "--check", root=root, out=out, manifest=manifest)
-    assert f"matches all {len(SPLITS)} records" in capsys.readouterr().out
+    assert f"all {len(SPLITS)} records match" in capsys.readouterr().out
     changed = capture("t-child", TRAIN[0] + 2 * HOUR, kind="deep", parent="t-home", url="https://www.dapp.xyz/docs2")
     write(root, changed)
     with pytest.raises(SystemExit, match="1 rows missing or changed"):
@@ -174,6 +176,9 @@ def test_replay_writes_the_index_split_and_refuses_a_changed_record(setup, capsy
 
     with pytest.raises(SystemExit, match="allow-test"):
         run("replay", "--split", "test", root=root, out=out, manifest=manifest)
+    with pytest.raises(SystemExit, match="manifest-test.tsv"):
+        run("replay", "--split", "test", "--allow-test", root=root, out=out, manifest=manifest)
+    run("manifest", "--test", "--allow-test", root=root, out=out, manifest=manifest)
     run("replay", "--split", "test", "--allow-test", root=root, out=out, manifest=manifest)
     assert {r["task_id"] for r in pq.read_table(out / "test.parquet").to_pylist()} == {LIST_ALONE, "t-early-test"}
 
@@ -182,3 +187,41 @@ def test_replay_writes_the_index_split_and_refuses_a_changed_record(setup, capsy
     with pytest.raises(SystemExit, match="1 records differ"):
         run("replay", "--split", "train", root=root, out=out, manifest=manifest)
     assert (out / "train.parquet").read_bytes() == before and not (out / ".train-parts").exists()
+
+
+def test_the_test_manifest_fixes_the_test_split_and_replay_holds_each_test_record_to_it(setup, capsys):
+    root, out, manifest = setup
+    run("index", root=root, out=out, manifest=manifest)
+    run("manifest", root=root, out=out, manifest=manifest)
+    scam = capture("scam-test", TEST[0] + HOUR, label="phish", source="chainpatrol", kind="feed",
+                   url="https://claim.example/")
+    pull(root, [scam, capture("t-test", TEST[0] + 70 * MINUTE, url="https://new.net/"),
+                capture("t-after", TEST[0] + 80 * MINUTE, url="https://later.net/"),
+                capture("t-last", TEST[0] + 85 * MINUTE, url="https://last.net/")])
+    run("index", "--test-end", "2026-12-06T23:45:00Z", root=root, out=out, manifest=manifest)
+    rows = read_index(out)
+    assert {t: (rows[t]["split"], rows[t]["drop"]) for t in ("scam-test", "t-test", "t-after", "t-last")} == {
+        "scam-test": ("test", None), "t-test": ("test", None), "t-after": (None, "after_test_end"),
+        "t-last": (None, "after_test_end")}
+
+    test_manifest = manifest.with_name("manifest-test.tsv")
+    with pytest.raises(SystemExit, match="allow-test"):
+        run("manifest", "--test", root=root, out=out, manifest=manifest)
+    run("manifest", "--test", "--allow-test", root=root, out=out, manifest=manifest)
+    assert [line.split("\t")[:2] for line in test_manifest.read_text().splitlines()[1:]] == [
+        ["scam-test", "test"], ["t-test", "test"]]
+    with pytest.raises(SystemExit, match="overwrite"):
+        run("manifest", "--test", "--allow-test", root=root, out=out, manifest=manifest)
+    run("manifest", "--check", root=root, out=out, manifest=manifest)
+
+    pull(root, [capture("t-straggler", TEST[0] + 75 * MINUTE, url="https://straggler.net/")])
+    write(root, {**scam, "outcome": "changed"})
+    run("index", root=root, out=out, manifest=manifest)
+    rows = read_index(out)
+    assert (rows["t-straggler"]["split"], rows["t-straggler"]["drop"]) == (None, "not_in_manifest")
+    assert (rows["t-after"]["split"], rows["scam-test"]["split"]) == (None, "test")
+    with pytest.raises(SystemExit, match="1 records differ"):
+        run("replay", "--split", "test", "--allow-test", root=root, out=out, manifest=manifest)
+    assert not (out / "test.parquet").exists()
+    with pytest.raises(SystemExit, match="1 rows missing or changed"):
+        run("manifest", "--check", root=root, out=out, manifest=manifest)

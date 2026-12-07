@@ -69,12 +69,12 @@ def cap(task_id, label="benign", source="tranco", kind="home", parent=None, star
             "started_at": start, "has_points": points, "loaded_reg_domain": domain if points else None}
 
 
-def assign(*caps, manifest=None, home_starts=None):
+def assign(*caps, manifest=None, home_starts=None, **rules):
     df = pl.DataFrame(list(caps), schema={"task_id": pl.String, "label": pl.String, "source": pl.String,
                                           "kind": pl.String, "parent": pl.String, "started_at": pl.Float64,
                                           "has_points": pl.Boolean, "loaded_reg_domain": pl.String})
     homes = {c["task_id"]: c["started_at"] for c in caps if c["kind"] == "home"} | (home_starts or {})
-    out = c6.assign(df, homes, manifest)
+    out = c6.assign(df, homes, manifest, **rules)
     assert out.height == len(caps)
     return {r["task_id"]: r for r in out.iter_rows(named=True)}
 
@@ -186,6 +186,67 @@ def test_the_manifest_fixes_splits_and_drops_test_captures_that_join_a_developme
     # A capture of the manifest keeps its split whatever the rules say now.
     moved = assign(*pull, manifest={**manifest, "t-train": "val"})
     assert placed(moved)["t-train"] == ("val", None)
+
+
+def test_a_new_test_capture_after_the_windows_real_end_drops_and_a_fixed_test_split_takes_no_capture():
+    lt = list_id("test")
+    pull = [cap(lt, source="defillama", start=S), cap("early", start=TEST[0] + HOUR)]
+    manifest = {t: r["split"] for t, r in assign(*pull).items()}
+    new = [
+        cap("before", start=TEST[0] + 2 * HOUR),
+        cap("after", start=TEST[0] + 5 * HOUR),
+        cap("child-after", kind="deep", parent="before", start=TEST[0] + 6 * HOUR),
+        cap("scam-after", label="phish", source="seal_url", kind="feed", start=TEST[0] + 5 * HOUR),
+    ]
+
+    out = placed(assign(*pull, *new, manifest=manifest, test_end=TEST[0] + 5 * HOUR))
+    assert out == {
+        lt: ("test", None), "early": ("test", None), "before": ("test", None), "after": (None, "after_test_end"),
+        "child-after": (None, "after_test_end"), "scam-after": (None, "after_test_end"),
+    }
+
+    fixed = placed(assign(*pull, *new, manifest=manifest | {"before": "test"}, test_fixed=True))
+    assert fixed["before"] == ("test", None) and fixed[lt] == ("test", None)
+    assert {fixed[t] for t in ("after", "child-after", "scam-after")} == {(None, "not_in_manifest")}
+
+
+def stamps(*starts, label="benign"):
+    return [{"label": label, "started_at": float(t)} for t in starts]
+
+
+def window(rows):
+    return c6.window_end(pl.DataFrame(rows, schema={"label": pl.String, "started_at": pl.Float64}))
+
+
+def hourly(first, last, label):
+    return stamps(*range(int(first), int(last), int(HOUR)), label=label)
+
+
+def test_a_week_with_both_classes_every_day_and_no_long_gap_ends_at_its_nominal_end():
+    rows = hourly(TEST[0], TEST[1], "benign") + hourly(TEST[0] + 1, TEST[1], "phish")
+    assert window(rows) == (TEST[1], [])
+
+
+def test_the_window_ends_at_the_last_capture_before_a_gap_and_both_edges_count():
+    stop = TEST[0] + 30 * HOUR
+    stopped = hourly(TEST[0], stop + 1, "benign") + hourly(TEST[0] + 1, stop, "phish")
+    end, why = window(stopped)
+    assert end == stop and len(why) == 1 and "no capture from" in why[0]
+
+    resumed = stopped + hourly(stop + 4 * HOUR, TEST[1], "benign") + hourly(stop + 4 * HOUR, TEST[1], "phish")
+    assert window(resumed)[0] == stop
+
+    late_start = hourly(TEST[0] + 3 * HOUR, TEST[1], "benign") + hourly(TEST[0] + 3 * HOUR, TEST[1], "phish")
+    assert window(late_start)[0] == TEST[0]
+    assert window([])[0] == TEST[0]
+
+
+def test_the_window_ends_at_the_start_of_the_first_day_without_one_class():
+    day = 24 * HOUR
+    third = TEST[0] + 3 * day
+    rows = hourly(TEST[0], TEST[1], "benign") + hourly(TEST[0] + 1, third, "phish")
+    end, why = window(rows)
+    assert end == third and "no scam capture" in why[0]
 
 
 def sensitive(rec, at, event):

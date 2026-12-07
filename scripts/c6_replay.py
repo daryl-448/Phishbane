@@ -2,22 +2,31 @@
 
     uv run python scripts/c6_replay.py index [--root data/captures-c5/week] [--out data/timelines-c6] [--workers 3]
     uv run python scripts/c6_replay.py manifest [--check]
-    uv run python scripts/c6_replay.py replay --split train [--allow-test] [--workers 3]
+    uv run python scripts/c6_replay.py replay --split train [--workers 3]
+    uv run python scripts/c6_replay.py index [--test-end 2026-12-13T22:33:11Z]
+    uv run python scripts/c6_replay.py manifest --test --allow-test
+    uv run python scripts/c6_replay.py replay --split test --allow-test
 
 `index` reads every record once and writes <out>/index.parquet, one row per capture: the task's fields, the start,
 the outcome, whether the capture has decision points, the kind of its cutoff, the hosts and registered domains of the
 task and of the `loaded` page, the kit key, the record's path under --root and the SHA-256 of its bytes, and then
 c6.assign's candidate split, site group, split, and drop reason. It reads no HTML. A homepage's start comes from its
-record, or from <root>/tasks.sqlite when it has none. Once the manifest exists, the index keeps its splits.
+record, or from <root>/tasks.sqlite when it has none. Once the manifest exists, the index keeps its splits. A new
+`test` capture that the manifest lacks must start before c6.window_end's instant, which the command prints with its
+reasons, and before --test-end when the operator gives an earlier one. Once the test manifest exists, the index keeps that too, and a
+capture in neither manifest has no split.
 
 `manifest` writes the manifest from the index: task_id, split, and sha256, one row for each capture with a split,
 sorted by task_id. It refuses to overwrite one. `--check` hashes each record again and exits nonzero when a capture of
-the manifest changed, moved split, or left the index, or when a `train` or `val` capture is not in it.
+the manifest changed, moved split, or left the index, or when a `train` or `val` capture is not in it. `--test`
+writes the test manifest, runs/c6/manifest-test.tsv, from the index's `test` captures that the first manifest lacks.
+It runs once, after the held-out window ends, and needs --allow-test. When it exists, `--check` checks both
+manifests, and a `test` capture in neither fails it.
 
 `replay` replays the index's captures of one split into <out>/<split>.parquet, one c6.SCHEMA row per decision point,
-and <out>/<split>-captures.parquet, one row per capture. It refuses to read a record whose SHA-256 differs from the
-manifest's, or for a capture outside the manifest from the index's, and every `train` and `val` capture must be in
-the manifest. `test` needs --allow-test, because the protocol scores it once.
+and <out>/<split>-captures.parquet, one row per capture. Every capture it reads must be in a manifest with that
+split, and it refuses to read a record whose SHA-256 differs from the manifest's. `test` needs --allow-test, because
+the protocol scores it once, and it needs the test manifest.
 """
 
 import os
@@ -104,33 +113,67 @@ def index(args) -> None:
     homes = captures.filter(pl.col("kind") == "home").select("task_id", "started_at")
     home_starts = groups.task_starts(args.root / "tasks.sqlite") | dict(homes.iter_rows())
     fixed = read_manifest(args.manifest) if args.manifest.exists() else None
-    out = c6.assign(captures, home_starts, None if fixed is None else {t: s for t, (s, _) in fixed.items()})
+    test_fixed = args.test_manifest.exists()
+    if test_fixed and (fixed is None or args.test_end):
+        sys.exit(f"{args.test_manifest} exists: it needs {args.manifest}, and --test-end cannot change it")
+    if test_fixed:
+        fixed |= read_manifest(args.test_manifest)
+    end, why = c6.window_end(captures)
+    if args.test_end:
+        asked = timeline._ms(args.test_end.removesuffix("Z").replace("T", " "))
+        if not c6.SPLITS["test"][0] < asked <= c6.SPLITS["test"][1]:
+            sys.exit(f"--test-end {args.test_end} is outside the test window")
+        end = min(end, asked)
+    out = c6.assign(captures, home_starts, None if fixed is None else {t: s for t, (s, _) in fixed.items()},
+                    test_end=None if fixed is None else end, test_fixed=test_fixed)
     args.out.mkdir(parents=True, exist_ok=True)
     path = args.out / "index.parquet"
     tmp = path.with_name(path.name + ".tmp")
     out.write_parquet(tmp)
     tmp.replace(path)
     print(f"read {len(paths)} records, {args.workers} workers, {time.monotonic() - start:.0f} s, "
-          f"manifest {'fixed the splits' if fixed is not None else 'not written yet'}")
+          f"manifest {'fixed the splits' if fixed is not None else 'not written yet'}, "
+          f"test manifest {'fixed the test split' if test_fixed else 'not written yet'}")
+    print(f"test window ends {c6._utc(end)} for a capture outside the manifests"
+          + "".join(f"\n  {reason}" for reason in why))
     for (label, split), n in sorted(Counter(out.select("label", "split").iter_rows()).items(), key=str):
         print(f"  {label} {split}: {n}")
     print(f"dropped {dict(Counter(out['drop'].drop_nulls()).most_common())}")
     print(f"wrote {path}")
 
 
+def write_manifest(path: Path, rows) -> None:
+    if path.exists():
+        sys.exit(f"refusing to overwrite {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = manifest_text(rows)
+    path.write_text(text)
+    print(f"wrote {text.count(chr(10)) - 1} captures to {path}")
+
+
 def manifest(args) -> None:
     captures = pl.read_parquet(args.out / "index.parquet", columns=["task_id", "split", "path", "sha256"])
+    if args.test:
+        if not args.allow_test:
+            sys.exit("refusing manifest --test without --allow-test: it fixes the held-out split, once")
+        if not args.manifest.exists():
+            sys.exit(f"refusing manifest --test before {args.manifest} exists")
+        pulled = list(read_manifest(args.manifest))
+        new = captures.filter((pl.col("split") == "test") & ~pl.col("task_id").is_in(pulled))
+        write_manifest(args.test_manifest, new.select("task_id", "split", "sha256").iter_rows())
+        return
     if not args.check:
-        if args.manifest.exists():
-            sys.exit(f"refusing to overwrite {args.manifest}")
-        rows = captures.filter(pl.col("split").is_not_null()).select("task_id", "split", "sha256").iter_rows()
-        args.manifest.parent.mkdir(parents=True, exist_ok=True)
-        text = manifest_text(rows)
-        args.manifest.write_text(text)
-        print(f"wrote {text.count(chr(10)) - 1} captures to {args.manifest}")
+        write_manifest(args.manifest, captures.filter(pl.col("split").is_not_null())
+                       .select("task_id", "split", "sha256").iter_rows())
         return
     fixed = read_manifest(args.manifest)
-    mine = captures.filter(pl.col("task_id").is_in(list(fixed)) | pl.col("split").is_in(c6.DEV))
+    closed = list(c6.DEV)
+    names = str(args.manifest)
+    if args.test_manifest.exists():
+        fixed |= read_manifest(args.test_manifest)
+        closed += list(c6.HELD_OUT)
+        names += f" and {args.test_manifest}"
+    mine = captures.filter(pl.col("task_id").is_in(list(fixed)) | pl.col("split").is_in(closed))
     now = []
     for task_id, split, path in mine.select("task_id", "split", "path").iter_rows():
         file = args.root / path
@@ -143,9 +186,8 @@ def manifest(args) -> None:
             print(f"- {line}")
         for line in added[:10]:
             print(f"+ {line}")
-        sys.exit(f"{args.manifest} differs from the records: {len(gone)} rows missing or changed, "
-                 f"{len(added)} new or changed")
-    print(f"{args.manifest} matches all {len(old)} records")
+        sys.exit(f"{names} differ from the records: {len(gone)} rows missing or changed, {len(added)} new or changed")
+    print(f"all {len(old)} records match {names}")
 
 
 def replay_shard(jobs: list[tuple[str, str]], root: Path, split: str, part: Path) -> tuple[list[dict], list[str]]:
@@ -200,21 +242,21 @@ def replay(args) -> None:
     if args.split in c6.HELD_OUT and not args.allow_test:
         sys.exit(f"refusing --split {args.split} without --allow-test: {args.split} is held out")
     start = time.monotonic()
-    fixed = read_manifest(args.manifest) if args.manifest.exists() else {}
-    if args.split in c6.DEV and not fixed:
-        sys.exit(f"refusing --split {args.split} before {args.manifest} exists")
-    mine = pl.read_parquet(args.out / "index.parquet", columns=["task_id", "split", "path", "sha256"]).filter(
+    needed = [args.manifest, *([args.test_manifest] if args.split in c6.HELD_OUT else [])]
+    if missing := [str(p) for p in needed if not p.exists()]:
+        sys.exit(f"refusing --split {args.split} before {' and '.join(missing)} exist")
+    fixed = {t: row for p in needed for t, row in read_manifest(p).items()}
+    mine = pl.read_parquet(args.out / "index.parquet", columns=["task_id", "split", "path"]).filter(
         pl.col("split") == args.split)
     jobs, outside = [], []
-    for task_id, path, sha in mine.select("task_id", "path", "sha256").iter_rows():
-        if task_id in fixed and fixed[task_id][0] != args.split:
+    for task_id, path in mine.select("task_id", "path").iter_rows():
+        if task_id not in fixed or fixed[task_id][0] != args.split:
             outside.append(task_id)
-        elif task_id not in fixed and args.split in c6.DEV:
-            outside.append(task_id)
-        jobs.append((path, fixed[task_id][1] if task_id in fixed else sha))
+            continue
+        jobs.append((path, fixed[task_id][1]))
     if outside:
-        sys.exit(f"refusing --split {args.split}: {len(outside)} captures of the index are not in {args.manifest} "
-                 f"with that split, such as {outside[:5]}")
+        sys.exit(f"refusing --split {args.split}: {len(outside)} captures of the index are in no manifest with that "
+                 f"split, such as {outside[:5]}")
 
     parts_dir = args.out / f".{args.split}-parts"
     parts_dir.mkdir(parents=True, exist_ok=True)
@@ -251,7 +293,10 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--out", type=Path, default=ROOT / "data" / "timelines-c6")
     ap.add_argument("--manifest", type=Path, default=ROOT / "runs" / "c6" / "manifest-pull.tsv")
     ap.add_argument("--workers", type=int, default=MAX_WORKERS)
-    ap.add_argument("--check", action="store_true", help="manifest: compare the manifest with the records")
+    ap.add_argument("--test-manifest", type=Path, default=ROOT / "runs" / "c6" / "manifest-test.tsv")
+    ap.add_argument("--check", action="store_true", help="manifest: compare the manifests with the records")
+    ap.add_argument("--test", action="store_true", help="manifest: write the test manifest")
+    ap.add_argument("--test-end", help="index: an earlier end of the test window, UTC, as 2026-12-13T22:33:11Z")
     ap.add_argument("--split", choices=list(c6.SPLITS), help="replay: the split to replay")
     ap.add_argument("--allow-test", action="store_true")
     args = ap.parse_args(argv)

@@ -8,7 +8,8 @@ module imports it and adds what C6 changes.
   a homepage takes its homepage's candidate. A benign site group, U5's, takes the earliest candidate among its
   captures. Then the late rules drop a Tranco capture that starts after its group's window and a list capture that
   starts after `val` ends. Once runs/c6/manifest-pull.tsv exists, a capture in it keeps its split, and no other
-  capture becomes `train` or `val`.
+  capture becomes `train` or `val`. A new `test` capture must start before window_end's instant, where the crawler
+  stopped or a class went missing, and once runs/c6/manifest-test.tsv exists no other capture becomes `test`.
 - Cutoff. The first sensitive action, in the order of the record's `events`: the crawler's first `type` event, the
   first page `wallet_request` that asks to sign or send, or the crawler's first `download` event. A capture with none
   has its cutoff at the crawler's `end` event. For a cutoff of kind `type` or `end`, the points and U5's event
@@ -21,6 +22,8 @@ module imports it and adds what C6 changes.
 import hashlib
 import math
 import re
+from datetime import UTC, datetime
+from itertools import pairwise
 from urllib.parse import urlsplit
 
 import numpy as np
@@ -42,6 +45,8 @@ SPLITS = {
 HELD_OUT = frozenset({"test"})
 DEV = ("train", "val")
 LISTS = frozenset({"defillama", "esma_casps"})  # benign lists whose homepages split by task id
+MAX_GAP_MS = 2 * 3600 * 1000  # a longer stretch with no capture ends the held-out window
+DAY_MS = 24 * 3600 * 1000
 
 # The sensitive wallet requests: scripts/capture_review.py's REACH_METHODS and the message signatures.
 REACH_METHODS = frozenset({
@@ -91,15 +96,45 @@ def candidate_split(source: str, task_id: str, home_started_at: float | None) ->
     return None if home_started_at is None else _window(home_started_at)
 
 
-def assign(captures: pl.DataFrame, home_starts: dict[str, float],
-           manifest: dict[str, str] | None = None) -> pl.DataFrame:
+def _utc(ms: float) -> str:
+    return datetime.fromtimestamp(ms / 1000, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def window_end(captures: pl.DataFrame, split: str = "test") -> tuple[float, list[str]]:
+    """Where a split's window ends for captures outside a manifest, and why when that is before its nominal end.
+    captures has label and started_at for every record, whatever its split. The window ends at the last capture
+    before the first stretch of over MAX_GAP_MS with none, the window's own edges included, or at the start of the
+    first of its 24-hour days, counted from its start, that lacks a scam or a benign capture, whichever is earlier."""
+    start, end = SPLITS[split]
+    inside = captures.filter((pl.col("started_at") >= start) & (pl.col("started_at") < end)).sort("started_at")
+    cut, why = end, []
+    for a, b in pairwise([start, *inside["started_at"], end]):
+        if b - a > MAX_GAP_MS:
+            cut = a
+            why.append(f"no capture from {_utc(a)} to {_utc(b)}")
+            break
+    for day in range(int(start), int(cut), DAY_MS):
+        today = inside.filter((pl.col("started_at") >= day) & (pl.col("started_at") < day + DAY_MS))
+        missing = [name for name, scam in [("scam", True), ("benign", False)]
+                   if today.filter((pl.col("label") == "phish") == scam).is_empty()]
+        if missing:
+            cut = float(day)
+            why.append(f"no {' or '.join(missing)} capture in the 24 hours from {_utc(day)}")
+            break
+    return cut, why
+
+
+def assign(captures: pl.DataFrame, home_starts: dict[str, float], manifest: dict[str, str] | None = None,
+           test_end: float | None = None, test_fixed: bool = False) -> pl.DataFrame:
     """captures with candidate, group, split, and drop. captures has task_id, label, source, kind, parent, started_at,
     and loaded_reg_domain, null for a capture without decision points; home_starts holds the start of each homepage. A
     benign capture's group joins it to its homepage, and homepages that load one registered domain, as U5's site
     groups do; a scam capture has no group. split is null exactly when drop names why: `late` by the protocol's late
     rules, `no_window` when no candidate decides the split, and with a manifest, `dev_group` for a new `test`
     candidate whose group holds a `train` or `val` capture of the manifest, and `not_in_manifest` for any other
-    capture that would join `train` or `val`."""
+    capture that would join `train` or `val`. A `test` capture outside the manifest that starts at or after test_end
+    drops as `after_test_end`. With test_fixed the manifest holds every `test` capture too, so any other capture that
+    would join `test` drops as `not_in_manifest`."""
     rows = captures.to_dicts()
     benign = []
     for r in rows:
@@ -122,12 +157,13 @@ def assign(captures: pl.DataFrame, home_starts: dict[str, float],
             earliest[name] = min(earliest.get(name, len(order)), order[r["candidate"]])
     dev_groups = {r["group"] for r in benign if manifest and manifest.get(r["task_id"]) in DEV}
     for r in rows:
-        r["split"], r["drop"] = _split(r, earliest, dev_groups, manifest)
+        r["split"], r["drop"] = _split(r, earliest, dev_groups, manifest, test_end, test_fixed)
     return pl.DataFrame(rows, schema={**captures.schema, "candidate": pl.String, "group": pl.String, "split": pl.String,
                                       "drop": pl.String})
 
 
-def _split(r: dict, earliest: dict[str, int], dev_groups: set[str], manifest: dict[str, str] | None):
+def _split(r: dict, earliest: dict[str, int], dev_groups: set[str], manifest: dict[str, str] | None,
+           test_end: float | None, test_fixed: bool):
     if manifest is not None and r["task_id"] in manifest:
         return manifest[r["task_id"]], None
     if manifest is not None and r["group"] in dev_groups and r["candidate"] == "test":
@@ -141,7 +177,9 @@ def _split(r: dict, earliest: dict[str, int], dev_groups: set[str], manifest: di
     end = SPLITS["val"][1] if r["label"] == "benign" and r["source"] in LISTS else SPLITS[split][1]
     if r["started_at"] >= end:
         return None, "late"
-    if manifest is not None and split in DEV:
+    if split in HELD_OUT and test_end is not None and r["started_at"] >= test_end:
+        return None, "after_test_end"
+    if manifest is not None and (split in DEV or test_fixed):
         return None, "not_in_manifest"
     return split, None
 

@@ -475,7 +475,12 @@ def join_command(args: argparse.Namespace) -> None:
 
 
 def read_joined(path: Path) -> pl.DataFrame:
-    return pl.read_csv(path, separator="\t", quote_char=None, infer_schema=False)
+    """join-labels' output; exits unless both labellers gave every page a verdict in VERDICTS."""
+    joined = pl.read_csv(path, separator="\t", quote_char=None, infer_schema=False)
+    for column in verdict_columns(joined):
+        if bad := joined.filter(~pl.col(column).is_in(VERDICTS) | pl.col(column).is_null()).height:
+            sys.exit(f"{path}: {bad} rows of {column} have no verdict in {VERDICTS}")
+    return joined
 
 
 def score_command(args: argparse.Namespace) -> None:
@@ -486,13 +491,13 @@ def score_command(args: argparse.Namespace) -> None:
     out = args.out or OUT / args.part
     if existing := [str(out / name) for name in OUTPUTS if (out / name).exists()]:
         sys.exit(f"{', '.join(existing)} exist; score does not overwrite its output")
+    joined = read_joined(args.labels) if args.part == "heldout" else None
     t0 = time.perf_counter()
 
     pages = pl.read_parquet(args.pages, columns=[*PAGE_INFO, "archive", "ask"])
     features = pl.read_parquet(args.features)
     labels, hand, inputs = None, {}, [args.pages, args.features]
-    if args.part == "heldout":
-        joined = read_joined(args.labels)
+    if joined is not None:
         ids = joined["page_id"]
         if set(ids) != set(sheet_pages(pages)["page_id"]) or ids.n_unique() != joined.height:
             sys.exit(f"{args.labels}: want one row for each page of the label sheet")
