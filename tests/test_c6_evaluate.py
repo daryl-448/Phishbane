@@ -115,6 +115,7 @@ def labelled_world():
              ("unsure", "y"), ("not", "n"), ("other_scam", "y")]
     scams = captures("s", 16, 1, "chainpatrol", rng.random(16) + 0.8)
     scams[3]["google_sites"] = True
+    scams[0]["unseen"] = scams[8]["unseen"] = False
     dropped = captures("d", 1, 1, "metamask", [5.0], drop="status")
     labels = pl.DataFrame({"task_id": [f"s{i}" for i in range(16)] + ["d0", "tr0"],
                            "label": [cards[i % 8][0] for i in range(16)] + ["drainer", "not"],
@@ -131,11 +132,11 @@ def ids(report, name):
 def test_the_gates_population_and_its_readings_follow_gate():
     scores, labels = labelled_world()
     report = c6_evaluate.evaluate(scores, val_thresholds(0.7), C3, labels, protocol_gate, replicates=20)
-    # Per eight cards: drainer, investment, wallet_secret and crypto credential pass; s3 is on Google Sites; the dropped
-    # drainer d0 is outside the population.
+    # Per eight cards: drainer, investment, wallet_secret and crypto credential pass; s3 is on Google Sites; the kits
+    # of the drainers s0 and s8 are in an earlier split; the dropped drainer d0 is outside the population.
     assert {name: ids(report, name) for name in report["scam_sets"]} == {
         "feed": 16, "gate": 8, "gate_unsure_in": 10, "gate_every_credential": 10, "gate_crypto_y": 4,
-        "gate_without_google_sites": 7}
+        "gate_without_google_sites": 7, "gate_unseen_kit": 6}
     assert report["labels"]["scam population:drainer"]["captures"] == 2
     assert report["labels"]["scam dropped:drainer"]["captures"] == 1
     assert report["labels"]["benign population:not"]["captures"] == 1

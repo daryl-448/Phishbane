@@ -27,7 +27,8 @@ groups above each population threshold.
 Scam sides. `feed` is the population scam captures by feed label. With --labels, `gate` is the labelled population scam
 captures whose label and crypto mark pass c6_labels.gate, the gate's population, and four more readings of it:
 `gate_unsure_in` adds the `unsure` cards, `gate_every_credential` adds every `credential` card, `gate_crypto_y` keeps
-only `crypto` `y` cards, and `gate_without_google_sites` leaves out Google Sites tasks. --second-labels takes a second
+only `crypto` `y` cards, `gate_without_google_sites` leaves out Google Sites tasks, and `gate_unseen_kit` keeps the
+captures whose kit group holds no scam capture of an earlier split. --second-labels takes a second
 labeller's joined labels over the same cards or a part of them. It adds `gate_second`, the gate's population by that
 labeller's labels, and `gate_both`, the captures that both labellers put in it. The first labeller's labels stay the
 gate's. For each side and model, the
@@ -192,6 +193,7 @@ def scam_sets(scores: pl.DataFrame, gate) -> dict[str, pl.DataFrame]:
         "gate_every_credential": labelled.filter(g | (pl.col("label") == "credential")),
         "gate_crypto_y": labelled.filter(g & (pl.col("crypto") == "y")),
         "gate_without_google_sites": labelled.filter(g & ~pl.col("google_sites")),
+        "gate_unseen_kit": labelled.filter(g & pl.col("unseen")),
     }
 
 
@@ -306,7 +308,7 @@ def answer(report: dict) -> dict:
         part1["without_google_sites"] = {"captures": other["captures"], "kit_groups": other["kit_groups"]} | {
             pair: d[key] for pair, d in other.get("paired", {}).items()
             if pair in ("event - union-at-load", "event - stage1-at-load")}
-    for other_name in ("gate_second", "gate_both"):
+    for other_name in ("gate_unseen_kit", "gate_second", "gate_both"):
         if other := sets.get(other_name):
             part1[other_name] = {"captures": other["captures"], "kit_groups": other["kit_groups"]} | {
                 pair: d[key] for pair, d in other.get("paired", {}).items()
@@ -433,7 +435,8 @@ def _answer_lines(report: dict) -> list[str]:
         one += f" Without Google Sites tasks, {wo['captures']} captures in {wo['kit_groups']} kit groups"
         one += (f": `event` minus `union-at-load` is {_diff(wo['event - union-at-load'])}, and `event` minus "
                 f"`stage1-at-load` is {_diff(wo['event - stage1-at-load'])}." if "event - union-at-load" in wo else ".")
-    for other_name, text in (("gate_second", "By the second labeller's labels"),
+    for other_name, text in (("gate_unseen_kit", "On the gate's captures of kits that no earlier split holds"),
+                             ("gate_second", "By the second labeller's labels"),
                              ("gate_both", "On the captures that both labellers put in the gate's population")):
         if wo := p1.get(other_name):
             one += f" {text}, {wo['captures']} captures in {wo['kit_groups']} kit groups"

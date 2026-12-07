@@ -981,6 +981,10 @@ Part 1 is not verified if the gate's population holds fewer than 50 captures or 
 **Reads.** This protocol lists every read of `val` scores and of `test` scores, with its time, as U5's did.
 
 - 2026-12-07 06:20:23 UTC. The one read of held-out static scores, by `scripts/c6_static.py score --part heldout --allow-heldout`. `runs/c6/static/heldout/report.md` holds it.
+- 2026-12-07 06:57:28 UTC. `scripts/c6_fit.py` read `val` scores to pick each model's family and brand block.
+- 2026-12-07 06:58:25 UTC. Read 1 of the `val` report, by `scripts/c6_evaluate.py --split val` with both label files.
+- 2026-12-07 07:00:57 UTC. Read 2 of the `val` report, after Amendment 2 added one reading. The numbers of read 1 did not change.
+- No `test` score has been read.
 
 **Static result (2026-12-07).** The two labellers gave the same verdict on 183 of the 192 held-out legitimate crypto sites (kappa 0.84). Both called 8 a scam and 4 dead, and those 12 dropped. The read scored 551 scam pages and 680 legitimate pages in 1,015 groups, each model at its threshold for a total FPR of 1e-3 on PhreshPhish val.
 
@@ -999,6 +1003,26 @@ Part 1 is not verified if the gate's population holds fewer than 50 captures or 
 **Val labels (2026-12-07).** Seed 5 drew 275 `val` cards, and both labellers labelled all of them. They give the same label on 54.9% of the cards (kappa 0.44), the same `crypto` mark on 98.2% (kappa 0.96), and the same gate membership on 64.0% (kappa 0.23). The Codex labeller calls 101 of the 200 population scam cards `unsure`, and the Opus labeller calls 4. Most of the gap is two families of pages. One is Google Sites pages that show an Ethereum staking graphic and no form, which Opus calls `investment` and Codex calls `unsure`. The other is wallet guide pages with a download button, which Opus calls `wallet_secret` and Codex calls `not` or `unsure`. So the gate's population holds 29 of the 200 cards by the Codex labels, 130 with `unsure` counted in, and 126 by the Opus labels. All 50 benign cards are `not` for both labellers. The 25 dropped scam cards are `not` for Codex, and 21 `not` and 4 `unsure` for Opus. By the rule under Labels, 29 is under 25% of 200, so the `test` sheet takes 1,200 population scam captures. `runs/c6/labels-val.tsv`, `runs/c6/labels-val-claude.tsv`, and `runs/c6/agreement-val.json` hold the labels and the agreement.
 
 **Amendment 1 (2026-12-07, after the `val` labels, before any read of a `val` or `test` score).** The frozen text has one model family decide the gate's labels and a second family label 150 `test` cards for agreement. The `val` labels show that the gate's population depends on the family, by a factor of four. So an Opus labeller will label every card of the `test` sheet, and not one part of 150. The report then gives two more readings of part 1 of the answer: on the gate's population by the Opus labels, and on the captures that both families put in it. `scripts/c6_evaluate.py --second-labels` adds them. Nothing else changes. The Codex labels still decide the gate, part 1 is still verified or not on the Codex population, and the two new readings are named as an amendment in the report.
+
+**Val result (2026-12-07).** `runs/c6/report-val.md` holds the report, and `runs/c6/select.json` the picks. Every pick is boosted trees. `event` and `event-wallet` leave the brand block out, and the two static models keep it. The fit read 3,423 `train` population scam captures in 1,362 kit groups and 15,378 `train` benign captures. The `val` population holds 963 scam captures in 339 kit groups and 6,049 benign captures, 5,324 Tranco pages and 725 list pages. Each number below is at the `val` population's own threshold for FPR 1e-3, which 6 benign captures sit above. The models were picked on `val`, so these numbers are optimistic. They decide nothing.
+
+| Scam side | Captures | `stage1-at-load` | `union-at-load` | `u5-event` | `static-timeline` | `event` |
+| --- | --- | --- | --- | --- | --- | --- |
+| Feed label | 963 | 38 | 79 | 143 | 105 | 622 |
+| Gate's population, Codex labels | 29 | 3 | 3 | 8 | 2 | 15 |
+| Gate's population, Opus labels | 126 | 5 | 14 | 22 | 15 | 96 |
+| Feed label, not on Google Sites | 604 | 33 | 46 | 116 | n/a | 271 |
+| Feed label, kit not seen in `train` | 279 | 15 | 18 | 32 | 17 | 45 |
+| Gate's population, kit not seen in `train` | 15 | 3 | 3 | 3 | n/a | 5 |
+
+- **By the gate's measure `event` catches more.** On the 29 gate cards `event` minus `union-at-load` is +0.414 [+0.174, +0.654]. Part 1 is not verified on `val`, because 29 is under 50. By the Opus labels it is +0.651 [+0.281, +0.793] on 126 cards.
+- **Most of the gain is on kits the fit saw.** The 359 Google Sites captures of `val` are one kit group, the fit saw 611 captures of it in `train`, and `event` flags 351 of them. No benign capture of the pull is on `sites.google.com`, so the captures cannot tell this kit from the platform it sits on. Off Google Sites `event` flags 271 of 604 feed captures and `union-at-load` 46. On the 279 feed captures of kits that `train` does not hold, `event` flags 45, `union-at-load` 18, and `u5-event` 32. On the 15 gate cards of such kits `event` flags 5 and `union-at-load` 3, a difference of +0.133 [0.000, +0.467].
+- **`event` also flags feed pages that show no scam.** Of the 36 population scam cards that the Codex labeller calls `not`, `event` flags 13, `union-at-load` 9, and `stage1-at-load` 4. A fit on feed labels learns part of what a dead feed page looks like, as the protocol warned.
+- **Benign pages.** At the population threshold `event` is above it on 3 of 725 list pages, `union-at-load` on 2, `stage1-at-load` on 1, and `event-twin` on none. Over all 10,236 benign captures with decision points, `event` flags 8, `union-at-load` 22, `stage1-at-load` 45, and `u5-event` 198, of which 94 are Tranco not-found pages.
+- **The wallet block adds nothing on `val`.** `event-wallet` minus `event` is 0.000 [-0.120, +0.088] on the gate cards.
+- **The static models fitted on captures add little.** `static-at-load` minus `union-at-load` is +0.065 [-0.006, +0.176] by feed label, and the later snapshot adds -0.038 [-0.103, +0.061].
+
+**Amendment 2 (2026-12-07, after read 1 of the `val` report, before any read of a `test` score).** Read 1 shows that the gain sits mostly on kits that the fit saw. The frozen report slices each scam side by `unseen_kit` with a rate for each model, and gives no paired difference there. So the report adds one scam side, `gate_unseen_kit`: the gate's captures whose kit group holds no scam capture of an earlier split. It gets the same paired differences and intervals as the gate's population, and part 1 of the answer names it beside the pooled number. The gate itself does not change. A reader should take the pooled number as "catches more of this week's scam pages, known kits included" and the unseen-kit number as "catches more pages of kits it has not seen".
 
 **Review before the freeze.** Four reviewers read the first draft (`5f80ead`) on their own, on Claude Fable 5.2, Claude Opus 5.5, Codex `gpt-6.2-sol`, and Gemini 4 Neon. Each proved its findings with counts over the pull's records and ran no model. Their scores out of 10 were 6, 6, 5, and 5. The findings changed the draft as follows.
 
