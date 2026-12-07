@@ -820,10 +820,146 @@ Three reviewers, on Claude Opus 5.5, GPT 6.2 Sol, and Gemini 4 Neon, read the di
 ### C6. Event-driven risk on crypto timelines
 
 - Depends on: C3's pick, or unchanged stage 1 when C2 says no-go, and C5 and U5's replay code.
-- Files: set by U5's code, plus a crypto report under `runs/`.
-- [ ] Replay each crypto timeline through stage 1, the brand and role features, and the wallet events. Record the risk after each event.
+- Files: `antiphish/timeline.py`, `antiphish/groups.py`, `antiphish/u5.py`, `scripts/replay.py`, `scripts/score_timelines.py`, `scripts/u5_manifest.py`, `scripts/u5_labels.py`, `scripts/brand_check.py`, `scripts/score_pages.py`, `scripts/c6_fit.py` (new), `scripts/c6_evaluate.py` (new), `capture/deploy/c5-week.env`, the tests of each, `data/timelines-c6/`, `runs/c6/`, `.gitignore`, and `docs/PLAN.md`. `capture/instrument.js`, `capture/livecapture/`, and every file under `runs/u5/` and `runs/u6/` stay unchanged.
+- [ ] Replay each crypto timeline through stage 1, the brand features, and the wallet events. Record the risk at each decision point. The protocol below leaves out the role features, and says why.
 - [ ] Score the held-out parts of C2's datasets once, as the static comparison. That is their only read.
-- **Verified when** we report crypto scams caught before the first sensitive action, at a fixed total FPR on benign timelines, compared with stage 1 on the first HTML snapshot. Report it by `threat` class, by `subtype`, and by source. Report the FPR on legitimate crypto timelines on its own, with intervals that resample sites. This number answers the second research question.
+- **Verified when** we report crypto scams caught before the first sensitive action, at a fixed total FPR on benign timelines, compared with stage 1 on the first HTML snapshot. Report it by `threat` class, by `subtype`, and by source. Report the FPR on legitimate crypto timelines on its own, with intervals that resample sites. This number answers the second research question. The protocol below makes this gate exact.
+
+#### Protocol (draft, not frozen)
+
+No model has scored a C5 capture. The week's pull was read by C5's reports, which count events and outcomes, and by C5's hand check of 50 captures. This protocol was written from those reports and from counts of the task table by day, source, and kind.
+
+**Splits.** Each window is half-open, in UTC. The C5 droplet still runs the deploy of `e67e4c3`, so the week after C5's week is the held-out one, as `test2` is for U6.
+
+| Split | Captures that start | Use |
+| --- | --- | --- |
+| `train` | 2026-11-29 22:33:11 to 2026-12-04 22:33:11 | Fit the capture models |
+| `val` | 2026-12-04 22:33:11 to 2026-12-06 22:33:11 | Pick models and thresholds |
+| `test` | 2026-12-06 22:33:11 to 2026-12-13 22:33:11 | Score once, for the gate |
+
+- A scam capture takes the split of its start. The pull of 2026-12-06 holds 7,394 scam captures in `train` and 1,522 in `val`.
+- A Tranco homepage takes the split of its start, as in U5.
+- A homepage from `defillama` or `esma_casps` takes its split from its task id. The lists ran out during the week. The last DefiLlama homepage was captured on 2026-12-04 and the last ESMA one on 2026-11-30, so a split by time would leave `val` and `test` with no legitimate crypto site. The SHA-256 of `c6-split:` and the task id, read as a number modulo 100, gives `train` below 40, `val` from 40 to 49, and `test` from 50. The lists hold 3,945 homepages, so `test` gets about 1,970 of them. The walk of each list is a seeded shuffle, so the order of capture carries no rank.
+- A benign site group is U5's. It takes the earliest split among its homepages, in the order `train`, `val`, `test`. For a group of Tranco homepages that is U5's rule. A group whose split came from time drops a capture that starts after its window ends, as in U5. A group that holds a list homepage keeps every capture that started before `test` ends.
+- So the `test` scam captures and Tranco captures did not exist at the freeze. The `test` captures of list sites did. They were captured from 2026-11-29 to 2026-12-06, at least two days before the first `test` scam capture. No model may read an absolute time, as in U5. The report gives each rate on Tranco pages and on list pages apart, because the two were captured in different weeks.
+- Nothing deploys to the C5 droplet before `test` ends. `capture/deploy/c5-week.env` refuses `deploy` and `once` until then. If a deploy, a full disk, or a gap of more than 2 hours changes the captures, `test` ends where that starts. At 2026-12-07 04:08 UTC the droplet had 11.02 GB free, and the week took about 0.85 GB a day.
+
+**Groups and population.** U5's, unchanged: the benign site groups, the scam kit groups, the population filter, and the frozen block-page list in `antiphish/population.py`. Groups are computed over all three splits at once. Benign `notfound` tasks are outside the population and are scored as their own slice. Every Google Sites task has the registered domain `google.com`, so those scam captures form one kit group, and the bootstrap draws them together.
+
+**Cutoff.** The cutoff is the first sensitive action in the capture, by the classes in [DESIGN.md](DESIGN.md). It is the earliest of three events, read from the record's `events` list in arrival order.
+
+1. The crawler's first `type` event, as in U5. The crawler types into a credential field or a `wallet_secret` field.
+2. The first page `wallet_request` that asks the wallet to sign or send. The methods are `REACH_METHODS` of `scripts/capture_review.py`, and the message signatures `eth_sign`, `personal_sign`, `signMessage`, `solana:signMessage`, and `solana:signIn`. C5 left the message signatures out of `REACH_METHODS` because the stub signs them. A user still approves each one, so it ends the timeline here.
+3. The crawler's first `download` event, which marks a file that the page started.
+
+A capture with none of these has its cutoff at the crawler's `end` event. The request or download at the cutoff is not an input. [DESIGN.md](DESIGN.md) scores a giveaway page at `loaded` alone. Replay cannot know the class before it scores, so such a page follows the same rule as every other capture.
+
+**Decision points.** U5's two points, `loaded` and `last`, with the cutoff above. A capture is flagged when its risk at either point is above the threshold. On a page without a credential field the crawler clicks a connect control. So `last` can hold the page's answer to that click, such as a request to connect. A user's click would cause the same request, and the crawler clicks by one rule for both classes.
+
+**Inputs a model may use.** U5's inputs, and two more that C4 built.
+
+- Page `wallet_probe` events, and page `wallet_request` events that arrived before the point.
+- The `wallet_secret` kind of `credential_field` events.
+
+A model may not read what U5 forbids. It also may not read a `stub_call`, a crawler `wallet_click` or `download` event, or the capture's holdings arm. A wallet answers the page, not the extension, so the stub's answers are outside the extension's view.
+
+**No crypto brand table and no licence register.** The plan's first text gave the event model brand and role features. `data/brands/crypto.parquet` holds DefiLlama's protocols and CoinGecko's exchanges, and the licence register is ESMA's list. C5 drew its legitimate crypto captures from DefiLlama and ESMA. A feature that reads those tables would say which list queued the task, and the FPR on legitimate crypto timelines would then measure listed sites only. So the gate's models read U5's brand block alone, from the frozen `data/brands/brands.parquet`. That table starts from Tranco, as C5's Tranco tasks do, so `brand_owned` has U5's limit on those pages. A shipped allowlist of crypto sites is a separate question, and this unit does not measure one.
+
+**Models.** Four rows are frozen models that no capture fits. Four rows are fitted on `train`.
+
+| Name | What it scores | Fitted on |
+| --- | --- | --- |
+| `stage1-at-load` | `url_html` at `loaded` | PhreshPhish train, unchanged |
+| `union-at-load` | C3's pick at `loaded`: the larger of the `url_html` score minus 4.0316 and the `c3-crypto` score plus 0.6027 | C3, unchanged |
+| `retrain-at-load` | `c3-retrain` at `loaded` | C3, unchanged |
+| `u5-event` | U5's `event` from `runs/u5/models.pkl`, on U5's columns at this protocol's points | U4 `train`, unchanged |
+| `static-at-load` | The `url_html` score, the `c3-crypto` score, and the brand block at `loaded` | C5 `train` |
+| `static-timeline` | The same inputs at `loaded` and at `last` | C5 `train` |
+| `event-nowallet` | The inputs of `static-timeline` and U5's event features | C5 `train` |
+| `event` | The inputs of `event-nowallet` and the wallet block | C5 `train` |
+
+- The wallet block has nine columns. Four say whether a document probed each surface: `ethereum`, `solana`, `eip6963`, and `wallet_standard`. Four are log1p counts of wallet requests before the point: connect requests (`CONNECTS` of `capture/livecapture/crawl.py`, and `enable`), read-only calls (`READ_ONLY` of `scripts/capture_review.py`), chain requests (`wallet_switchEthereumChain` and `wallet_addEthereumChain`), and every other request. The ninth is the count of `wallet_secret` field events. U5's event columns stay as `antiphish/timeline.py` computes them today, so a `wallet_secret` field also counts in U5's `cred_parse`, `cred_mutation`, and `cred_visible`.
+- **The static baseline of the gate is `union-at-load`.** C3 picked it before any capture was scored, and it is the stronger static detector on C3's crypto val. `stage1-at-load` is the detector that ships, so every comparison is also given against it.
+- `event` minus `event-nowallet` is what C4's wallet signals add. `event-nowallet` minus `static-timeline` is what U5's event features add. `static-timeline` minus `static-at-load` is what the later snapshot adds. `static-at-load` minus `union-at-load` is what a fit on captures adds.
+- `u5-event` shows what the extension's model does on crypto pages with no crypto work. Its FPR on C5's Tranco pages is optimistic. C5 walks U4's Tranco order, so U4 captured the same sites, and U5 trained on part of them.
+- Each fitted model trains on the `train` population's scam captures by feed label and on every `train` benign capture with decision points, the not-found pages and the filtered pages included. U5's `event` flagged 3.2% of benign not-found pages because it never trained on one (U6, Refit).
+- A feed label is a claim. C5's hand check found a live scam on 9 of 25 sampled scam captures. So the fitted models learn part of what a dead feed page looks like, as U5's did, and the hand labels below carry the gate.
+
+**Choices made on `val` only.** For each fitted model, whether it is a logistic model or boosted trees, and whether it keeps the brand block. The rule is U5's: ROC AUC up to FPR 1e-2 over the `val` population by feed label, with a capture's score being its larger risk over its points. The thresholds at FPR 1e-3 and 1e-2 sit on the `val` population's benign captures. Any choice made after the first `test` read is listed as exploratory.
+
+**Total FPR.** The benign side of every threshold is the split's whole benign population, Tranco pages and list pages together. In `test` that is about 7 days of Tranco captures and about 1,970 list sites, a mix that the list sizes set. The report gives each model's FPR on the Tranco pages and on the list pages apart, at the same threshold. It also gives every headline number at a threshold set on the Tranco pages alone, which is U5's benign mix.
+
+**Labels.** Models train on feed labels, and the gate uses hand labels. A labeller sees every screenshot of the capture, the page title and text, and the URLs of the task and of each snapshot. A labeller does not see the feed, the class, the outcome, the filter, an event, or a score. U5 hid every host name. C6 shows them, because a wallet page that copies a real dapp differs from it only by its host. So a benign card can show a well-known host. The labeller still judges the page and not the feed's claim. Each card gets one label.
+
+- `credential`: the page asks for a password, a one-time code, a payment card, or an account identifier on a fake login.
+- `wallet_secret`: the page asks for a recovery phrase or a private key, or hands out a wallet app that is not the vendor's.
+- `drainer`: the page asks to connect a wallet to claim, mint, verify, or migrate, and its host is not the project's own.
+- `investment`: a fake trading, investment, mining, or giveaway platform that asks for a sign-up, a deposit, or a transfer.
+- `other_scam`: a scam of another kind, such as a fake shop or a fake support line.
+- `not`: no scam, such as a real service, a parked domain, an error page, or an unrelated site.
+- `unsure`.
+
+Each card also gets `crypto`, `y` or `n`: whether the page is about crypto.
+
+- `val` sheet, seed 5: 200 population scam captures, 25 dropped scam captures, 25 population benign list captures, and 25 population benign Tranco captures. Two labellers label all 275 on their own, one on Codex `gpt-6.2-sol` at `xhigh` and one on Claude Opus. The report gives their agreement.
+- `test` sheet, seed 6: 800 population scam captures, 50 dropped scam captures, 100 population benign list captures, and 100 population benign Tranco captures. Codex labellers label all 1,050, as for U5. A Claude Opus labeller labels one seeded part of 150 cards, and the report gives the agreement. The Codex labels are the gate's labels. The labels are committed before any model scores a `test` capture.
+- The `val` labels size the `test` sheet. If the four threat classes together are under 25% of the 200 `val` scam cards, the `test` sheet takes 1,200 population scam captures. The size is fixed before the `test` draw.
+- After the scoring, the benign `test` population captures that any model flags at FPR 1e-3 are labelled the same way, by one labeller.
+
+**The gate's population.** The sampled `test` population scam captures whose label is `credential`, `wallet_secret`, `drainer`, or `investment`. `other_scam`, `not`, and `unsure` are left out. The report gives the pooled TPR with `unsure` counted in and counted out, and each model's flags on every label.
+
+**Metrics.** U5's. The primary number is the share of the gate's population flagged before the cutoff at `test` total FPR 1e-3, with 1e-2 beside it. A difference between two models is paired, and its 95% interval comes from U5's bootstrap over benign site groups and scam kit groups, which sets each model's threshold again in each replicate. The report also gives each model's `test` TPR and FPR at its `val` thresholds, held fixed. The frozen models' `val` thresholds are set on C5 `val` too, and `union-at-load` is also given at C3's own threshold of 0.
+
+**Slices.**
+
+- By `threat` class, with a TPR and an interval for each class of 30 or more captures, and counts for a smaller one.
+- By source, from the task's `source`. No C5 feed gives a subtype, so the capture report has no `subtype` slice. The static comparison below reports each dataset's categories as its subtypes.
+- By holdings arm, and both arms together, as C5's pilot rule asks.
+- By `crypto`, `y` and `n`.
+- Scam captures with and without a wallet probe before the cutoff, and with and without a connect request.
+- `test` scam captures whose kit group holds no `train` or `val` scam capture.
+- Benign list pages by list and by kind. Benign `notfound` pages, Tranco and list apart.
+- All population scam captures by feed label.
+
+**The answer.** The report states the answer in three parts, at `test` total FPR 1e-3.
+
+1. `event` minus `union-at-load` on the gate's population, with its interval. An interval above zero says that the event-driven model catches more crypto scams than static detection. An interval that holds zero says that C6 measured no gain. An interval below zero says that it catches fewer. The same difference against `stage1-at-load` is given beside it.
+2. The FPR of `event`, `union-at-load`, and `stage1-at-load` on `test` list pages at that threshold, each with an interval that resamples site groups, and the number of list site groups that each flags.
+3. `event` minus `event-nowallet`, which says whether C4's wallet signals carry the gain.
+
+Part 1 is not verified if the gate's population holds fewer than 50 captures or fewer than 20 kit groups. The gate asks for a report, so a result of no gain still closes it.
+
+**What the test can resolve.** About 1,970 list sites give about 3,600 population captures, so an FPR of 1e-3 on list pages rests on 3 or 4 captures, and its interval will be wide. An FPR of 1e-2 rests on about 36. C5 found a live scam on 36% of sampled scam captures [20%, 56%]. If the population filter removes the dead pages and half of the 800 sampled captures are in a threat class, the pooled TPR has an interval of about plus or minus 5 points before kits repeat. A class with 80 captures has about plus or minus 11.
+
+**What C6 cannot say.**
+
+- No scam capture in C5's week reached a signing request. So for a drainer page the cutoff is the end of the capture, and C6 measures warnings at load and around the connect. It does not measure a warning between a connect and a drain request.
+- The crawler's connect step leaves out pages whose only control says "Claim", controls without a button or link role, and pages with a credential field (C5, Pilot result).
+- The crawler has a desktop user agent and a datacenter address. Pages that cloak against either are `not` or dropped.
+- No checked feed lists pig-butchering platforms, so that subtype has no slice.
+- One model family labels the gate's cards. The second family measures agreement on a part and does not decide a label.
+- The `test` list pages were captured before the `test` scam captures, and the fitted models trained on list sites of the same days.
+
+**Static comparison.** C2's held-out parts are ScamFerret's eval set and ScamWeb's test pages. They hold no timeline, so this part compares static models only.
+
+- Before the read, label ScamFerret's 192 kept held-out legitimate crypto sites from their text and saved HTML, as C2 labelled the development ones, where 24 of 200 were scams. One Codex labeller and one Claude Opus labeller work on their own. A page that both call a scam drops as `hand_scam`, and one that both call dead drops as `hand_dead`. The labels are committed before the read.
+- One run of `scripts/score_pages.py --part heldout` scores the kept held-out pages with `url_html`, `url_html_dom_trees`, `retrain`, and `union`, at each one's frozen threshold for a total FPR of 1e-3 on PhreshPhish val. For `union` that is a score above 0 at C3's offsets. That run is the only read of held-out scores.
+- The report gives, per dataset and category, the scam pages caught and the legitimate pages flagged, with Wilson intervals. It gives C3's metric, the share of scams flagged minus the share of legitimate pages flagged, for each model, and `union` minus `url_html` and `retrain` minus `url_html` as paired differences. Each interval comes from a bootstrap over groups of pages that share a registered domain or are near-duplicates by C2's rule. It also gives the ScamFerret legitimate crypto row without the hand drops.
+- C3 picked `union` on a crypto val from the same two datasets. This read says whether that pick holds on their held-out parts. The capture report says whether it holds on another crawler's pages.
+
+**Steps after `test` ends.**
+
+1. Wait until 30 minutes after the window ends. Run `capture/deploy/ctl.sh c5-week pull`.
+2. Check the week. `ssh root@c5.invalid cat /opt/anti-phish/capture/VERSION` must print `e67e4c3`. `scripts/capture_review.py summary --root data/captures-c5/week --since 2026-12-06T22:33:11Z --until 2026-12-13T22:33:11Z` must show scam and benign captures on every UTC day and no gap over 2 hours. If either fails, `test` ends where the change or the gap starts. Record the new end here before step 4.
+3. Run `sha256sum -c runs/c6/inputs.sha256`. It checks the three stage-1 models, the brand table, the verifier model, `runs/u5/models.pkl`, and `runs/c6/models.pkl` and `select.json`.
+4. Write and commit the manifest of the `test` records, with the SHA-256 of each.
+5. Replay `test`.
+6. Draw, label, merge, and join the blind sheet, and commit the labels.
+7. Score the stage-1 models and the brand features on `test`, with the network down for the brand check.
+8. Check the hashes and the manifest again. Then score and report, once each. Both commands refuse to overwrite their output. The report is the one read of `test` scores for the gate.
+9. Label the flagged benign pages, and write the result here.
+
+**Reads.** This protocol lists every read of `val` scores and of `test` scores, with its time, as U5's did.
 
 ## Open decisions for the operator
 
