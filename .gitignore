@@ -32,6 +32,9 @@ runs/u6/refit/*
 !runs/c6/*.sha256
 !runs/c6/manifest-*.tsv
 !runs/c6/report-*
+!runs/c6/select.json
+!runs/c6/labels-*.tsv
+!runs/c6/agreement-*.json
 !runs/c6/static/
 runs/c6/static/*
 !runs/c6/static/labels-*.tsv

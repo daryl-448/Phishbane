@@ -231,10 +231,10 @@ def test_the_window_ends_at_the_last_capture_before_a_gap_and_both_edges_count()
     stop = TEST[0] + 30 * HOUR
     stopped = hourly(TEST[0], stop + 1, "benign") + hourly(TEST[0] + 1, stop, "phish")
     end, why = window(stopped)
-    assert end == stop and len(why) == 1 and "no capture from" in why[0]
+    assert end == stop + 1 and len(why) == 1 and "no capture from" in why[0]
 
     resumed = stopped + hourly(stop + 4 * HOUR, TEST[1], "benign") + hourly(stop + 4 * HOUR, TEST[1], "phish")
-    assert window(resumed)[0] == stop
+    assert window(resumed)[0] == stop + 1
 
     late_start = hourly(TEST[0] + 3 * HOUR, TEST[1], "benign") + hourly(TEST[0] + 3 * HOUR, TEST[1], "phish")
     assert window(late_start)[0] == TEST[0]

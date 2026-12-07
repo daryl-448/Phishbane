@@ -25,8 +25,9 @@ manifests, and a `test` capture in neither fails it.
 
 `replay` replays the index's captures of one split into <out>/<split>.parquet, one c6.SCHEMA row per decision point,
 and <out>/<split>-captures.parquet, one row per capture. Every capture it reads must be in a manifest with that
-split, and it refuses to read a record whose SHA-256 differs from the manifest's. `test` needs --allow-test, because
-the protocol scores it once, and it needs the test manifest.
+split, the index must hold every capture that a manifest gives that split, and it refuses to read a record whose
+SHA-256 differs from the manifest's. `test` needs --allow-test, because the protocol scores it once, and it needs the
+test manifest. No command accepts a test manifest that names a capture of the first manifest.
 """
 
 import os
@@ -37,6 +38,7 @@ import argparse
 import gzip
 import hashlib
 import json
+import re
 import sys
 import time
 from collections import Counter
@@ -54,6 +56,7 @@ from replay import BATCH, CAPTURES, MAX_WORKERS, report
 
 ROOT = Path(__file__).resolve().parent.parent
 HEADER = "task_id\tsplit\tsha256\n"
+TEST_END = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 FACTS = {
     "task_id": pl.String, "label": pl.String, "source": pl.String, "kind": pl.String, "parent": pl.String,
     "started_at": pl.Float64, "outcome": pl.String, "has_points": pl.Boolean, "cutoff_kind": pl.String,
@@ -98,6 +101,16 @@ def read_manifest(path: Path) -> dict[str, tuple[str, str]]:
     return {task_id: (split, sha) for task_id, split, sha in (line.split("\t") for line in lines[1:])}
 
 
+def both_manifests(pull: Path, test: Path) -> dict[str, tuple[str, str]]:
+    """The two manifests as one. Exits when the test manifest names a capture of the pull's, or a split but `test`."""
+    fixed, new = read_manifest(pull), read_manifest(test)
+    if shared := sorted(set(fixed) & set(new)):
+        sys.exit(f"{test} names {len(shared)} captures that {pull} already fixes, such as {shared[:5]}")
+    if other := sorted(t for t, (split, _) in new.items() if split not in c6.HELD_OUT):
+        sys.exit(f"{test} gives {len(other)} captures a split that is not held out, such as {other[:5]}")
+    return fixed | new
+
+
 def manifest_text(rows) -> str:
     return HEADER + "".join(f"{task_id}\t{split}\t{sha}\n" for task_id, split, sha in sorted(rows))
 
@@ -114,12 +127,16 @@ def index(args) -> None:
     home_starts = groups.task_starts(args.root / "tasks.sqlite") | dict(homes.iter_rows())
     fixed = read_manifest(args.manifest) if args.manifest.exists() else None
     test_fixed = args.test_manifest.exists()
-    if test_fixed and (fixed is None or args.test_end):
-        sys.exit(f"{args.test_manifest} exists: it needs {args.manifest}, and --test-end cannot change it")
+    if (test_fixed or args.test_end) and fixed is None:
+        sys.exit(f"{args.test_manifest} and --test-end need {args.manifest}, which does not exist")
+    if test_fixed and args.test_end:
+        sys.exit(f"{args.test_manifest} exists, and --test-end cannot change it")
     if test_fixed:
-        fixed |= read_manifest(args.test_manifest)
+        fixed = both_manifests(args.manifest, args.test_manifest)
     end, why = c6.window_end(captures)
     if args.test_end:
+        if not TEST_END.fullmatch(args.test_end):
+            sys.exit(f"--test-end {args.test_end} must be a UTC time such as 2026-12-13T22:33:11Z")
         asked = timeline._ms(args.test_end.removesuffix("Z").replace("T", " "))
         if not c6.SPLITS["test"][0] < asked <= c6.SPLITS["test"][1]:
             sys.exit(f"--test-end {args.test_end} is outside the test window")
@@ -134,8 +151,9 @@ def index(args) -> None:
     print(f"read {len(paths)} records, {args.workers} workers, {time.monotonic() - start:.0f} s, "
           f"manifest {'fixed the splits' if fixed is not None else 'not written yet'}, "
           f"test manifest {'fixed the test split' if test_fixed else 'not written yet'}")
-    print(f"test window ends {c6._utc(end)} for a capture outside the manifests"
-          + "".join(f"\n  {reason}" for reason in why))
+    if fixed is not None:
+        print(f"test window ends {c6._utc(end)} for a capture outside the manifests"
+              + "".join(f"\n  {reason}" for reason in why))
     for (label, split), n in sorted(Counter(out.select("label", "split").iter_rows()).items(), key=str):
         print(f"  {label} {split}: {n}")
     print(f"dropped {dict(Counter(out['drop'].drop_nulls()).most_common())}")
@@ -170,7 +188,7 @@ def manifest(args) -> None:
     closed = list(c6.DEV)
     names = str(args.manifest)
     if args.test_manifest.exists():
-        fixed |= read_manifest(args.test_manifest)
+        fixed = both_manifests(args.manifest, args.test_manifest)
         closed += list(c6.HELD_OUT)
         names += f" and {args.test_manifest}"
     mine = captures.filter(pl.col("task_id").is_in(list(fixed)) | pl.col("split").is_in(closed))
@@ -245,7 +263,7 @@ def replay(args) -> None:
     needed = [args.manifest, *([args.test_manifest] if args.split in c6.HELD_OUT else [])]
     if missing := [str(p) for p in needed if not p.exists()]:
         sys.exit(f"refusing --split {args.split} before {' and '.join(missing)} exist")
-    fixed = {t: row for p in needed for t, row in read_manifest(p).items()}
+    fixed = both_manifests(*needed) if len(needed) == 2 else read_manifest(args.manifest)
     mine = pl.read_parquet(args.out / "index.parquet", columns=["task_id", "split", "path"]).filter(
         pl.col("split") == args.split)
     jobs, outside = [], []
@@ -257,6 +275,9 @@ def replay(args) -> None:
     if outside:
         sys.exit(f"refusing --split {args.split}: {len(outside)} captures of the index are in no manifest with that "
                  f"split, such as {outside[:5]}")
+    if gone := sorted({t for t, (split, _) in fixed.items() if split == args.split} - set(mine["task_id"])):
+        sys.exit(f"refusing --split {args.split}: the index lacks {len(gone)} captures that a manifest gives that "
+                 f"split, such as {gone[:5]}")
 
     parts_dir = args.out / f".{args.split}-parts"
     parts_dir.mkdir(parents=True, exist_ok=True)

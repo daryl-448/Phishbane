@@ -27,7 +27,7 @@ This plan orders the work toward the research question in [DESIGN.md](DESIGN.md)
 | C3 | A crypto model on val, if C2 finds a gap (picked on val: `union`) | C2's go, U5's `stack` refit | C4, C5 |
 | C4 | Capture protocol version 2: wallet-secret fields, a wallet hook, and a stub wallet (done, code only) | none | C1, C2, C3 |
 | C5 | A crypto capture week (done, 2026-12-06: 0 of 8,606 drainer-feed captures reached a signing request) | C4, U4's gate | C3 |
-| C6 | Event-driven risk on crypto timelines, the answer to the second question | C3's pick or C2's no-go, C5, U5 | U6 |
+| C6 | Event-driven risk on crypto timelines, the answer to the second question (started 2026-12-07; the protocol is frozen and waits on `test`, which ends 2026-12-13 22:33:11 UTC) | C3's pick or C2's no-go, C5, U5 | U6 |
 
 C1, C2, C4, and C5 can also run while U5 does. C3 waited for U5's refit of `stack`, because both change the stacking folds in `antiphish/stage1.py`. The refit landed on 2026-11-28. U5's row is left as written.
 
@@ -486,7 +486,7 @@ No step above read a `test2` capture.
 
 ## Crypto scam units
 
-These units answer the second research question in [DESIGN.md](DESIGN.md). C1 and C2 are done, C2 says go for C3, and C3 picked `union` on its crypto val on 2026-11-28. C4 built protocol version 2 on 2026-11-28, with tests on local fixture pages only. C5 started on 2026-11-28 on a second droplet. C6 is planned, not started.
+These units answer the second research question in [DESIGN.md](DESIGN.md). C1 and C2 are done, C2 says go for C3, and C3 picked `union` on its crypto val on 2026-11-28. C4 built protocol version 2 on 2026-11-28, with tests on local fixture pages only. C5 started on 2026-11-28 on a second droplet. C6 started on 2026-12-07. Its protocol is frozen, and its held-out week ends on 2026-12-13.
 
 Three rules hold for every C unit.
 
@@ -825,7 +825,7 @@ Three reviewers, on Claude Opus 5.5, GPT 6.2 Sol, and Gemini 4 Neon, read the di
 - [ ] Score the held-out parts of C2's datasets once, as the static comparison. That is their only read.
 - **Verified when** we report crypto scams caught before the first sensitive action, at a fixed total FPR on benign timelines, compared with stage 1 on the first HTML snapshot. Report it by `threat` class, by `subtype`, and by source. Report the FPR on legitimate crypto timelines on its own, with intervals that resample sites. This number answers the second research question. The protocol below makes this gate exact.
 
-#### Protocol (draft, not frozen)
+#### Protocol (frozen 2026-12-07, before any model scored a C5 capture)
 
 No model has scored a C5 capture. Three kinds of read came before this protocol, and none used a model. C5's reports count events and outcomes over the week. C5's hand check labelled 25 scam and 25 list captures, and 13 of those 25 list captures fall in `test` below. The reviewers of this protocol counted events, hosts, and task fields over every record of the pull, the 48 captures after `val` ends included.
 
@@ -844,7 +844,7 @@ No model has scored a C5 capture. Three kinds of read came before this protocol,
 - A Tranco capture that starts after the window of its group's split ends is dropped, as in U5, also in a group that holds a list homepage. A list capture must start before `val` ends, whatever its split.
 - **The pull's splits are fixed now.** `runs/c6/manifest-pull.tsv` lists every capture of the pull of 2026-12-06 that has a split, with that split and the SHA-256 of its record. It holds the `train` and `val` captures, the `test` list captures, and the 48 early `test` captures named below. It is committed before any model scores a capture, and the fit reads only its `train` and `val` rows. After `test` ends, the groups are computed again with the new captures. A new `test` candidate whose group holds a `train` or `val` capture of the manifest is dropped and counted. So no later capture enters `train` or `val`, and no `test` capture shares a site group with them. After `test` ends, `runs/c6/manifest-test.tsv` fixes the new `test` captures the same way, before any model scores one. The replay of a split reads only captures that a manifest gives that split, and refuses a record whose SHA-256 differs.
 - The `test` scam captures did not exist at the freeze, and neither did the `test` Tranco captures, except 48 benign captures from the first 16 minutes of the window that the pull already holds. The pulled task table lists all 48, with 38 as done, 9 as queued, and 1 as running, because the pull copied the table before the records. No model has scored them. The `test` list captures did exist. The crawler made them from 2026-11-29 to 2026-12-04, at least two days before the first `test` scam capture. No model may read an absolute time, as in U5. The report gives each rate on Tranco pages and on list pages apart, because the two were captured in different weeks.
-- Nothing deploys to the C5 droplet before `test` ends. `capture/deploy/c5-week.env` refuses `deploy` and `once` until then. If a deploy, a full disk, or a gap of more than 2 hours changes the captures, `test` ends where that starts. `window_end` in `antiphish/c6.py` makes the gap rule exact, and the index applies it to every new capture. `test` ends at the last capture before the first stretch of more than 2 hours with no capture, the window's two edges included. It ends at the start of the first of its seven 24-hour days, counted from its start, that holds no scam capture or no benign capture, if that is earlier. In `train` and `val` the longest stretch without a scam capture was 76 minutes. At 2026-12-07 04:08 UTC the droplet had 11.02 GB free, and the week took about 0.85 GB a day.
+- Nothing deploys to the C5 droplet before `test` ends. `capture/deploy/c5-week.env` refuses `deploy` and `once` until then. If a deploy, a full disk, or a gap of more than 2 hours changes the captures, `test` ends where that starts. `window_end` in `antiphish/c6.py` makes the gap rule exact, and the index applies it to every new capture. `test` ends just after the last capture before the first stretch of more than 2 hours with no capture, the window's two edges included. It ends at the start of the first of its seven 24-hour days, counted from its start, that holds no scam capture or no benign capture, if that is earlier. In `train` and `val` the longest stretch without a scam capture was 76 minutes. At 2026-12-07 04:08 UTC the droplet had 11.02 GB free, and the week took about 0.85 GB a day.
 
 **Population.** U5's filter and its frozen block-page list in `antiphish/population.py`, with one more rule and a few more block-page patterns, for both classes. The patterns were read off the titles of `train` captures before the freeze, as U5's were, and `EXTRA_BLOCK_PAGES` in `antiphish/c6.py` holds them. They match the default pages of two hosting panels, a deploy placeholder, a host's takedown notice, a page for an unregistered or unused domain, a RynGuard gate, and a browser error page saved as HTML. In `train` they drop 167 scam captures and no benign capture, and in `val` 93 and none. A task on a shared host must load a page on that host. The shared hosts are `sites.google.com`, `docs.google.com`, `drive.google.com`, `script.google.com`, and `console.firebase.google.com`, where a path names the publisher. U5's rule 2 drops a capture that lands on another registered domain in the Tranco top 100,000. A Google Sites task has the registered domain `google.com`, so rule 2 keeps it when Google sends the crawler to its own sign-in page. That happened on 382 scam captures of the pull, 375 of them in `train`, all on `accounts.google.com`. Without the new rule the fitted models would learn Google's sign-in page as a scam. A rule on every host change inside a Tranco domain would also drop 209 benign pages, mostly sign-in pages on a site's own identity host, such as `id.cisco.com`. Those are real sign-in pages of the task's site, so they stay. Benign `notfound` tasks are outside the population and are scored as their own slice.
 
@@ -957,17 +957,26 @@ Part 1 is not verified if the gate's population holds fewer than 50 captures or 
 
 **C6's code stays apart from U6's until 2026-12-12.** U6's scheduled run at 2026-12-12 09:15 UTC branches from `main` and runs `scripts/replay.py`, `scripts/score_timelines.py`, `scripts/brand_check.py`, `scripts/u5_manifest.py`, `antiphish/timeline.py`, `antiphish/groups.py`, and `antiphish/u5.py`. `runs/u6/refit/inputs.sha256` pins no code. So C6 adds its splits, cutoff, wallet block, and commands in new files that import those modules, and edits none of the seven before that run ends. `runs/c6/u6-code.sha256` holds their hashes at `73149f7`, and each C6 commit before the run is checked against it.
 
+**Steps on `train` and `val`.** Each runs after the freeze, in this order. Every command is run with `uv run python`.
+
+1. The static comparison, as its part above says: the two labellers' files, `scripts/c6_static.py join-labels`, a commit of the labels, and then the one read.
+2. `scripts/c6_score.py --split train`, and the same for `val`.
+3. `unshare --map-current-user -n uv run --offline python scripts/brand_check.py features data/timelines-c6/train.parquet`, and the same for `val.parquet`. The network is down for the brand check, as in U5.
+4. `scripts/c6_labels.py sample --split val --seed 5 --out runs/c6/labels/val`. Both labellers fill a copy of the sheet. `scripts/c6_labels.py agree` gives their agreement, and `scripts/c6_labels.py join` writes `runs/c6/labels-val.tsv` from the Codex labels. The labels are committed before step 5.
+5. `scripts/c6_fit.py`, which fits, picks, and writes `runs/c6/select.json`, `runs/c6/models.pkl`, and the `train` and `val` scores. Then write `runs/c6/inputs.sha256` and commit it with `select.json`.
+6. `scripts/c6_evaluate.py --split val --labels runs/c6/labels-val.tsv`. Each run of it is a read of `val` scores and is listed under Reads.
+
 **Steps after `test` ends.** The commit that adds each script writes its exact command here, before the first score.
 
 1. Wait until 30 minutes after the window ends. Run `capture/deploy/ctl.sh c5-week pull`.
 2. Check the week. `ssh root@c5.invalid cat /opt/anti-phish/capture/VERSION` must print `e67e4c3`. If it does not, find when the deploy changed, and pass that time to the index of step 4 as `--test-end`. `scripts/capture_review.py summary --root data/captures-c5/week --since 2026-12-06T22:33:11Z --until 2026-12-13T22:33:11Z` gives the week's counts for the record.
 3. Run `sha256sum -c runs/c6/inputs.sha256`. It checks the three stage-1 models, the brand table, the verifier model, `runs/u5/models.pkl`, `runs/c6/models.pkl`, `runs/c6/select.json`, and `runs/c6/manifest-pull.tsv`.
-4. Run `scripts/c6_replay.py index`, which keeps every split of `runs/c6/manifest-pull.tsv` and gives the new captures theirs. It prints where `test` ends and why. Record that end here. Then run `scripts/c6_replay.py manifest --test --allow-test`, which writes `runs/c6/manifest-test.tsv`, and commit it.
+4. Run `scripts/c6_replay.py index`, which keeps every split of `runs/c6/manifest-pull.tsv` and gives the new captures theirs. It prints where `test` ends and why. Record that end here. Then run `scripts/c6_replay.py manifest --test --allow-test`, which writes `runs/c6/manifest-test.tsv`. Add its hash to `runs/c6/inputs.sha256`, and commit both.
 5. Run `scripts/c6_replay.py manifest --check`, which checks every record of both manifests. Then run `scripts/c6_replay.py replay --split test --allow-test`, which refuses before the test manifest exists.
-6. Draw, label, merge, and join the blind sheet, and commit the labels.
-7. Score the stage-1 models and the brand features on `test`, with the network down for the brand check.
-8. Check the hashes and both manifests again. Then score and report, once each. Both commands refuse to overwrite their output. The report is the one read of `test` scores for the gate.
-9. Label the flagged benign pages, and write the result here.
+6. Draw the blind sheet with `scripts/c6_labels.py sample --split test --seed 6 --out runs/c6/labels/test --allow-test`, with `--scam-population 1200` if the `val` labels ask for it. Cut it with `split`, label it, `merge` it, and `join` it into `runs/c6/labels-test.tsv`. Cut the Opus labeller's 150 cards with `split --size 150` in a copy of the folder, and run `agree`. Commit the labels.
+7. Run `scripts/c6_score.py --split test --allow-test`. Then run `unshare --map-current-user -n uv run --offline python scripts/brand_check.py features data/timelines-c6/test.parquet`, once. The brand check has no guard of its own against a second run.
+8. Check the hashes and both manifests again. Then run `scripts/c6_fit.py --split test --allow-test` and `scripts/c6_evaluate.py --split test --allow-test --labels runs/c6/labels-test.tsv`, once each. Both commands refuse to overwrite their output. The report is the one read of `test` scores for the gate.
+9. Label the flagged benign pages with `scripts/c6_labels.py sample --split test --seed 7 --allow-test --flagged runs/c6/report-test.json` and sample sizes of 0, and write the result here.
 
 **Reads.** This protocol lists every read of `val` scores and of `test` scores, with its time, as U5's did.
 
@@ -989,6 +998,8 @@ Codex `gpt-6.2-sol` then read the revised protocol and the first code at `5973a6
 - The static read accepted joined labels with a verdict outside the set. It now refuses them before it reads any input.
 - A replayed row holds `threat`, which follows the label. The fixed input lists and their test answer that.
 - Five counts in this text named the wrong set of captures. They are corrected above, with the set each one counts.
+
+A second Codex pass on the fix (`48bee6a`) confirmed the counts and found four smaller holes, each closed with a test. No command now accepts a test manifest that names a capture of the pull's manifest. The replay refuses when the index lacks a capture that a manifest names. `--test-end` takes only a UTC time in one form and needs the pull's manifest. The static read refuses joined labels whose header holds one labeller twice. One limit stays. A deleted test manifest looks like one not yet written, so `runs/c6/inputs.sha256` lists it and step 8 checks that file.
 
 Five findings were declined or met another way.
 

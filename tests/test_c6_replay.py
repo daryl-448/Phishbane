@@ -225,3 +225,34 @@ def test_the_test_manifest_fixes_the_test_split_and_replay_holds_each_test_recor
     assert not (out / "test.parquet").exists()
     with pytest.raises(SystemExit, match="1 rows missing or changed"):
         run("manifest", "--check", root=root, out=out, manifest=manifest)
+
+
+def test_the_two_manifests_cannot_disagree_and_replay_needs_every_capture_a_manifest_names(setup):
+    root, out, manifest = setup
+    test_manifest = manifest.with_name("manifest-test.tsv")
+    run("index", root=root, out=out, manifest=manifest)
+    with pytest.raises(SystemExit, match="need"):
+        run("index", "--test-end", "2026-12-06T23:45:00Z", root=root, out=out, manifest=manifest)
+    run("manifest", root=root, out=out, manifest=manifest)
+    for bad in ("2026-12-07T07:45:00+08:00", "2026-12-06 23:45:00", "2026-12-06T22:33:11Z"):
+        with pytest.raises(SystemExit, match="test-end"):
+            run("index", "--test-end", bad, root=root, out=out, manifest=manifest)
+
+    pulled = manifest.read_text().splitlines()
+    early = next(line for line in pulled if line.startswith("t-early-test\t"))
+    test_manifest.write_text(pulled[0] + "\n" + early.rsplit("\t", 1)[0] + "\t" + "0" * 64 + "\n")
+    for command in (["index"], ["manifest", "--check"], ["replay", "--split", "test", "--allow-test"]):
+        with pytest.raises(SystemExit, match="already fixes"):
+            run(*command, root=root, out=out, manifest=manifest)
+    test_manifest.unlink()
+
+    pull(root, [capture("t-test", TEST[0] + 2 * MINUTE, url="https://new.net/"),
+                capture("scam-test", TEST[0] + 3 * MINUTE, label="phish", source="chainpatrol", kind="feed")])
+    run("index", root=root, out=out, manifest=manifest)
+    run("manifest", "--test", "--allow-test", root=root, out=out, manifest=manifest)
+    assert len(test_manifest.read_text().splitlines()) == 3
+    next(root.glob("captures/*/t-test.json.gz")).unlink()
+    run("index", root=root, out=out, manifest=manifest)
+    with pytest.raises(SystemExit, match="index lacks 1 captures"):
+        run("replay", "--split", "test", "--allow-test", root=root, out=out, manifest=manifest)
+    assert not (out / "test.parquet").exists()

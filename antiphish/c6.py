@@ -102,15 +102,15 @@ def _utc(ms: float) -> str:
 
 def window_end(captures: pl.DataFrame, split: str = "test") -> tuple[float, list[str]]:
     """Where a split's window ends for captures outside a manifest, and why when that is before its nominal end.
-    captures has label and started_at for every record, whatever its split. The window ends at the last capture
-    before the first stretch of over MAX_GAP_MS with none, the window's own edges included, or at the start of the
+    captures has label and started_at for every record, whatever its split. The window ends just after the last
+    capture before the first stretch of over MAX_GAP_MS with none, the window's own edges included, or at the start of the
     first of its 24-hour days, counted from its start, that lacks a scam or a benign capture, whichever is earlier."""
     start, end = SPLITS[split]
     inside = captures.filter((pl.col("started_at") >= start) & (pl.col("started_at") < end)).sort("started_at")
     cut, why = end, []
     for a, b in pairwise([start, *inside["started_at"], end]):
         if b - a > MAX_GAP_MS:
-            cut = a
+            cut = a + 1 if a > start else start
             why.append(f"no capture from {_utc(a)} to {_utc(b)}")
             break
     for day in range(int(start), int(cut), DAY_MS):

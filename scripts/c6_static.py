@@ -476,6 +476,10 @@ def join_command(args: argparse.Namespace) -> None:
 
 def read_joined(path: Path) -> pl.DataFrame:
     """join-labels' output; exits unless both labellers gave every page a verdict in VERDICTS."""
+    header = path.read_text().split("\n", 1)[0].split("\t")
+    names = [c.removeprefix("verdict_") for c in header if c.startswith("verdict_")]
+    if len(set(names)) != 2 or header != ["page_id", *(f"verdict_{n}" for n in names), *(f"note_{n}" for n in names)]:
+        sys.exit(f"{path}: the header must be join-labels' for two labellers, not {header}")
     joined = pl.read_csv(path, separator="\t", quote_char=None, infer_schema=False)
     for column in verdict_columns(joined):
         if bad := joined.filter(~pl.col(column).is_in(VERDICTS) | pl.col(column).is_null()).height:
