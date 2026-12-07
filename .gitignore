@@ -34,5 +34,9 @@ runs/u6/refit/*
 !runs/c6/report-*
 !runs/c6/static/
 runs/c6/static/*
-!runs/c6/static/report.*
 !runs/c6/static/labels-*.tsv
+!runs/c6/static/dev/
+!runs/c6/static/heldout/
+runs/c6/static/dev/*
+runs/c6/static/heldout/*
+!runs/c6/static/*/report.*
