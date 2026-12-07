@@ -980,6 +980,22 @@ Part 1 is not verified if the gate's population holds fewer than 50 captures or 
 
 **Reads.** This protocol lists every read of `val` scores and of `test` scores, with its time, as U5's did.
 
+- 2026-12-07 06:20:23 UTC. The one read of held-out static scores, by `scripts/c6_static.py score --part heldout --allow-heldout`. `runs/c6/static/heldout/report.md` holds it.
+
+**Static result (2026-12-07).** The two labellers gave the same verdict on 183 of the 192 held-out legitimate crypto sites (kappa 0.84). Both called 8 a scam and 4 dead, and those 12 dropped. The read scored 551 scam pages and 680 legitimate pages in 1,015 groups, each model at its threshold for a total FPR of 1e-3 on PhreshPhish val.
+
+| Model | Scam pages caught | Legitimate pages flagged | Caught minus flagged |
+| --- | --- | --- | --- |
+| `url_html` | 286 of 551, 51.9% [47.7, 56.1] | 39 of 680, 5.7% [4.2, 7.7] | +0.462 [+0.277, +0.625] |
+| `url_html_dom_trees` | 367, 66.6% [62.6, 70.4] | 61, 9.0% [7.1, 11.4] | +0.576 [+0.418, +0.705] |
+| `retrain` | 461, 83.7% [80.4, 86.5] | 19, 2.8% [1.8, 4.3] | +0.809 [+0.713, +0.876] |
+| `union` | 524, 95.1% [93.0, 96.6] | 53, 7.8% [6.0, 10.1] | +0.873 [+0.830, +0.905] |
+
+- **C3's pick holds on the held-out parts.** `union` minus `url_html` in C3's metric is +0.411 [+0.271, +0.579] over both datasets, +0.383 [+0.206, +0.637] on ScamFerret, and +0.468 [+0.381, +0.553] on ScamWeb. `retrain` minus `url_html` is +0.347 [+0.246, +0.476]. Each interval draws page groups.
+- **The gain is largest where stage 1 is weakest.** On ScamFerret's 198 investment scams `url_html` catches 27.3% and `union` 93.4%. On ScamWeb's 47 online investment scams it is 29.8% against 91.5%.
+- **Every model flags legitimate crypto pages far above its PhreshPhish val FPR.** `union` flags 21 of ScamFerret's 180 kept legitimate crypto sites, 11.7% [7.8, 17.2], and `url_html` flags 11, 6.1% [3.5, 10.6]. `retrain` flags the fewest, 5 of 180. So a threshold from PhreshPhish val does not hold a 1e-3 rate on crypto sites, as C2 found on the development parts. The capture report sets its thresholds on C5's own benign captures for that reason.
+- **Limits.** The pages come from two public datasets with their own crawlers, and C3 fitted and picked on other pages of the same two. The largest group holds 147 pages. The read says nothing about a timeline.
+
 **Val labels (2026-12-07).** Seed 5 drew 275 `val` cards, and both labellers labelled all of them. They give the same label on 54.9% of the cards (kappa 0.44), the same `crypto` mark on 98.2% (kappa 0.96), and the same gate membership on 64.0% (kappa 0.23). The Codex labeller calls 101 of the 200 population scam cards `unsure`, and the Opus labeller calls 4. Most of the gap is two families of pages. One is Google Sites pages that show an Ethereum staking graphic and no form, which Opus calls `investment` and Codex calls `unsure`. The other is wallet guide pages with a download button, which Opus calls `wallet_secret` and Codex calls `not` or `unsure`. So the gate's population holds 29 of the 200 cards by the Codex labels, 130 with `unsure` counted in, and 126 by the Opus labels. All 50 benign cards are `not` for both labellers. The 25 dropped scam cards are `not` for Codex, and 21 `not` and 4 `unsure` for Opus. By the rule under Labels, 29 is under 25% of 200, so the `test` sheet takes 1,200 population scam captures. `runs/c6/labels-val.tsv`, `runs/c6/labels-val-claude.tsv`, and `runs/c6/agreement-val.json` hold the labels and the agreement.
 
 **Amendment 1 (2026-12-07, after the `val` labels, before any read of a `val` or `test` score).** The frozen text has one model family decide the gate's labels and a second family label 150 `test` cards for agreement. The `val` labels show that the gate's population depends on the family, by a factor of four. So an Opus labeller will label every card of the `test` sheet, and not one part of 150. The report then gives two more readings of part 1 of the answer: on the gate's population by the Opus labels, and on the captures that both families put in it. `scripts/c6_evaluate.py --second-labels` adds them. Nothing else changes. The Codex labels still decide the gate, part 1 is still verified or not on the Codex population, and the two new readings are named as an amendment in the report.
