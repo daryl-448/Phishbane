@@ -25,6 +25,7 @@ PY = (
 )
 KEY = "fake-key-0123"
 TEST2_END = datetime.fromisoformat("2026-12-12T08:41:29Z")  # timeline.SPLITS["test2"]
+C6_TEST_END = datetime.fromisoformat("2026-12-13T22:33:11Z")  # the end of C6's held-out split (docs/PLAN.md, C6)
 TARGET_VARS = ("CTL_HOST", "CTL_PULL", "CTL_FROZEN_UNTIL", "LIVECAPTURE_DATA", "LIVECAPTURE_ARGS")
 SHIM = """#!{python}
 import json, os, sys
@@ -87,7 +88,7 @@ def ctl(tmp_path):
         (bin_dir / name).chmod(0o755)
     log = tmp_path / "calls.jsonl"
 
-    def run(*args, now="2026-11-29T00:00:00Z", env=None, xtrace=False):
+    def run(*args, now="2026-12-14T00:00:00Z", env=None, xtrace=False):  # the default is after every thaw
         env = {k: v for k, v in os.environ.items() if k not in ("CHAIN_PATROL_API", "SSH_AUTH_SOCK")} | {
             "PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(tmp_path), "SHIM_LOG": str(log),
             "SHIM_NOW": str(int(datetime.fromisoformat(now).timestamp())),
@@ -185,7 +186,7 @@ def test_u4_once_refuses_before_its_time_and_runs_after_it(ctl):
     ]
 
 
-def test_a_target_variable_from_the_operators_shell_does_not_reach_a_target_that_leaves_it_unset(ctl):
+def test_a_target_variable_from_the_operators_shell_does_not_override_the_targets_own(ctl):
     week = ctl.host["c5-week"]
     out, calls = ctl.run("c5-week", "once", "https://a.test/", env={"CTL_FROZEN_UNTIL": "2099-01-01T00:00:00Z"})
     assert out.returncode == 0, out.stderr
@@ -212,6 +213,16 @@ def test_the_pilot_runs_no_deploy_or_once_during_the_week_and_still_reports_its_
 def test_an_unknown_target_command_or_argument_prints_the_usage(ctl, args):
     out, calls = ctl.run(*args)
     assert out.returncode == 2 and "ctl.sh <target> pull" in out.stdout and calls == []
+
+
+def test_the_week_runs_no_deploy_or_once_before_c6s_held_out_split_ends(ctl):
+    thaw = target_env(DEPLOY / "c5-week.env")["CTL_FROZEN_UNTIL"]
+    assert datetime.fromisoformat(thaw) >= C6_TEST_END
+    for args in (["deploy"], ["once", "https://a.test/"]):
+        out, calls = ctl.run("c5-week", *args, now="2026-12-13T22:33:10Z")
+        assert out.returncode == 1 and thaw in out.stderr and calls == [], args
+    out, calls = ctl.run("c5-week", "pull", now="2026-12-13T22:33:10Z")
+    assert out.returncode == 0 and calls, out.stderr
 
 
 def test_logs_asks_the_journal_for_n_lines(ctl):
