@@ -1,8 +1,8 @@
 """Report C6's models on one split's capture risks (docs/PLAN.md, C6, Protocol: Population FPR, The gate's population,
 Metrics, Slices, The answer).
 
-    uv run python scripts/c6_evaluate.py --split val [--labels labels.tsv] [--runs runs/c6] [--c3 runs/crypto_c3]
-    uv run python scripts/c6_evaluate.py --split test --allow-test --labels labels.tsv
+    uv run python scripts/c6_evaluate.py --split val [--labels labels.tsv] [--second-labels labels-b.tsv]
+    uv run python scripts/c6_evaluate.py --split test --allow-test --labels labels.tsv [--second-labels labels-b.tsv]
 
 Reads <runs>/scores-<split>.parquet and the val thresholds in <runs>/select.json, both from scripts/c6_fit.py, and C3's
 own threshold for `union-at-load` from <c3>/select.json. --labels takes the joined labels of scripts/c6_labels.py, a
@@ -27,7 +27,10 @@ groups above each population threshold.
 Scam sides. `feed` is the population scam captures by feed label. With --labels, `gate` is the labelled population scam
 captures whose label and crypto mark pass c6_labels.gate, the gate's population, and four more readings of it:
 `gate_unsure_in` adds the `unsure` cards, `gate_every_credential` adds every `credential` card, `gate_crypto_y` keeps
-only `crypto` `y` cards, and `gate_without_google_sites` leaves out Google Sites tasks. For each side and model, the
+only `crypto` `y` cards, and `gate_without_google_sites` leaves out Google Sites tasks. --second-labels takes a second
+labeller's joined labels over the same cards or a part of them. It adds `gate_second`, the gate's population by that
+labeller's labels, and `gate_both`, the captures that both labellers put in it. The first labeller's labels stay the
+gate's. For each side and model, the
 report gives the TPR at every threshold. At the population, Tranco and list thresholds the TPR has an interval, and
 PAIRS their paired differences, from u5_evaluate.bootstrap, which draws benign site groups and scam kit groups and sets
 each threshold again in each replicate. Slices give rates with Wilson intervals at the population and val thresholds:
@@ -165,7 +168,8 @@ def benign_fpr(sides: dict[str, pl.DataFrame], ts: dict[Reading, dict[str, float
 
 
 def scam_sets(scores: pl.DataFrame, gate) -> dict[str, pl.DataFrame]:
-    """The population scam captures by feed label, and with a gate, the gate's population and its four readings."""
+    """The population scam captures by feed label, and with a gate, the gate's population and its readings. The two
+    by a second labeller are there when scores has `label_second`."""
     scam = scores.filter((pl.col("y") == 1) & pl.col("drop").is_null())
     if gate is None:
         return {"feed": scam}
@@ -173,7 +177,15 @@ def scam_sets(scores: pl.DataFrame, gate) -> dict[str, pl.DataFrame]:
     passes = [bool(gate(label, crypto)) for label, crypto in labelled.select("label", "crypto").iter_rows()]
     labelled = labelled.with_columns(gate=pl.Series(passes, dtype=pl.Boolean))
     g = pl.col("gate")
-    return {
+    second = {}
+    if "label_second" in scam.columns:
+        by_second = scam.filter(pl.col("label_second").is_not_null())
+        passes = [bool(gate(label, crypto)) for label, crypto in
+                  by_second.select("label_second", "crypto_second").iter_rows()]
+        gate_second = by_second.filter(pl.Series(passes, dtype=pl.Boolean))
+        second = {"gate_second": gate_second,
+                  "gate_both": labelled.filter(g).join(gate_second.select("task_id"), on="task_id", how="semi")}
+    return second | {
         "feed": scam,
         "gate": labelled.filter(g),
         "gate_unsure_in": labelled.filter(g | (pl.col("label") == "unsure")),
@@ -294,6 +306,11 @@ def answer(report: dict) -> dict:
         part1["without_google_sites"] = {"captures": other["captures"], "kit_groups": other["kit_groups"]} | {
             pair: d[key] for pair, d in other.get("paired", {}).items()
             if pair in ("event - union-at-load", "event - stage1-at-load")}
+    for other_name in ("gate_second", "gate_both"):
+        if other := sets.get(other_name):
+            part1[other_name] = {"captures": other["captures"], "kit_groups": other["kit_groups"]} | {
+                pair: d[key] for pair, d in other.get("paired", {}).items()
+                if pair in ("event - union-at-load", "event - stage1-at-load")}
     fpr = report["benign_fpr"].get(key, {})
     lists = report["benign"]["list"]
     part2 = {"list_pages": lists["captures"], "list_site_groups": lists["site_groups"],
@@ -315,7 +332,7 @@ def load_gate():
 
 def evaluate(scores: pl.DataFrame, val: dict, c3: float, labels: pl.DataFrame | None = None, gate=None,
              replicates: int = PAIRED_BOOTSTRAP, models: tuple[str, ...] = RISKS,
-             pairs: tuple[tuple[str, str], ...] = PAIRS) -> dict:
+             pairs: tuple[tuple[str, str], ...] = PAIRS, second: pl.DataFrame | None = None) -> dict:
     """The report of one split on the risk columns models. val holds each model's thresholds in the shape of
     select.json's `thresholds`, and c3 is C3's threshold for `union-at-load`. gate defaults to c6_labels.gate when
     labels are given."""
@@ -324,6 +341,9 @@ def evaluate(scores: pl.DataFrame, val: dict, c3: float, labels: pl.DataFrame | 
     else:
         scores = scores.join(labels, on="task_id", how="left")
         gate = gate or load_gate()
+        if second is not None:
+            scores = scores.join(second.rename({"label": "label_second", "crypto": "crypto_second"}), on="task_id",
+                                 how="left")
     sides = benign_sides(scores)
     ts = thresholds(sides, val, c3, models)
     dropped = scores.filter(pl.col("drop").is_not_null()).group_by("y", "drop").len().sort("y", "drop")
@@ -413,6 +433,13 @@ def _answer_lines(report: dict) -> list[str]:
         one += f" Without Google Sites tasks, {wo['captures']} captures in {wo['kit_groups']} kit groups"
         one += (f": `event` minus `union-at-load` is {_diff(wo['event - union-at-load'])}, and `event` minus "
                 f"`stage1-at-load` is {_diff(wo['event - stage1-at-load'])}." if "event - union-at-load" in wo else ".")
+    for other_name, text in (("gate_second", "By the second labeller's labels"),
+                             ("gate_both", "On the captures that both labellers put in the gate's population")):
+        if wo := p1.get(other_name):
+            one += f" {text}, {wo['captures']} captures in {wo['kit_groups']} kit groups"
+            one += (f": `event` minus `union-at-load` is {_diff(wo['event - union-at-load'])}, and `event` minus "
+                    f"`stage1-at-load` is {_diff(wo['event - stage1-at-load'])}." if "event - union-at-load" in wo
+                    else ".")
     lines += [one, "", ("   **Part 1 is verified.**" if p1["verified"] else
                         "   **Part 1 is not verified**: " + "; ".join(p1["limits"]) + "."), ""]
     lines += [f"2. The FPR on this split's {p2['list_pages']} list pages in {p2['list_site_groups']} site groups, at "
@@ -487,9 +514,12 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--runs", type=Path, default=ROOT / "runs" / "c6")
     ap.add_argument("--c3", type=Path, default=ROOT / "runs" / "crypto_c3", help="C3's select.json, for its threshold")
     ap.add_argument("--labels", type=Path, help="tab-separated task_id, label and crypto, with a header")
+    ap.add_argument("--second-labels", type=Path, help="a second labeller's, in the same form; needs --labels")
     args = ap.parse_args(argv)
     if args.split in c6.HELD_OUT and not args.allow_test:
         sys.exit(f"refusing --split {args.split} without --allow-test: {args.split} is held out")
+    if args.second_labels and not args.labels:
+        sys.exit("--second-labels needs --labels, whose labels are the gate's")
     out = {ext: args.runs / f"report-{args.split}.{ext}" for ext in ("json", "md")}
     if args.split in c6.HELD_OUT and any(p.exists() for p in out.values()):
         sys.exit(f"refusing --split {args.split}: {out['json']} exists, and the protocol reports {args.split} once")
@@ -497,7 +527,8 @@ def main(argv: list[str] | None = None) -> None:
     select = json.loads((args.runs / "select.json").read_text())
     c3 = json.loads((args.c3 / "select.json").read_text())["threshold"]
     scores = pl.read_parquet(args.runs / f"scores-{args.split}.parquet")
-    report = evaluate(scores, select["thresholds"], c3, read_labels(args.labels) if args.labels else None)
+    report = evaluate(scores, select["thresholds"], c3, read_labels(args.labels) if args.labels else None,
+                      second=read_labels(args.second_labels) if args.second_labels else None)
     out["json"].write_text(json.dumps(report, indent=2, allow_nan=False))
     md = markdown(report, f"C6 on capture {args.split}")
     out["md"].write_text(md)

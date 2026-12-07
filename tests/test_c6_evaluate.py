@@ -148,6 +148,21 @@ def test_the_gates_population_and_its_readings_follow_gate():
     assert ids(only_not, "gate") == 2 and ids(only_not, "gate_unsure_in") == 4
 
 
+def test_a_second_labeller_adds_two_readings_and_leaves_the_gates_population():
+    scores, labels = labelled_world()
+    second = pl.DataFrame({"task_id": ["s0", "s1", "s5", "s6"], "label": ["drainer", "not", "investment", "unsure"],
+                           "crypto": ["y", "n", "y", "n"]})
+    alone = c6_evaluate.evaluate(scores, val_thresholds(0.7), C3, labels, protocol_gate, replicates=20)
+    report = c6_evaluate.evaluate(scores, val_thresholds(0.7), C3, labels, protocol_gate, replicates=20,
+                                  second=second)
+    # The first labeller's gate holds s0 and s1 and not s5; the second's holds s0 and s5.
+    assert (ids(report, "gate_second"), ids(report, "gate_both")) == (2, 1)
+    assert report["scam_sets"]["gate"] == alone["scam_sets"]["gate"]
+    assert report["answer"]["part1"]["gate_second"]["captures"] == 2
+    assert report["answer"]["part1"]["captures"] == alone["answer"]["part1"]["captures"] == 8
+    assert "second labeller" in c6_evaluate.markdown(report, "t")
+
+
 @pytest.mark.parametrize("n, kits, verified", [(60, 10, False), (40, 40, False), (60, 30, True)])
 def test_part_1_is_not_verified_under_50_captures_or_20_kit_groups(n, kits, verified):
     rng = np.random.default_rng(2)
