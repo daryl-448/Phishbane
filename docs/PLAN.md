@@ -340,6 +340,25 @@ On feed labels, `event` minus `stage1-at-load` is +0.368 [+0.105, +0.501] at 1e-
 
 **Verified.** The gate asked for phish caught before the first credential keystroke, at a fixed FPR on benign timelines, compared with stage 1 on the first HTML snapshot. The table above gives it, with the protocol frozen before any capture was scored and two listed reads of test. U5 is done. U6 inherits two findings: `event` needs not-found pages in its benign training set, and its val threshold overshoots its target FPR on test.
 
+### Early stopping in the trees (checked on val, 2026-12-08)
+
+`u5.estimator` gives the trees `early_stopping=True` and `validation_fraction=0.1`. Early stopping never ends a fit on two points per capture. U5's `event` and `static-timeline`, U6's refit, and C6's `static-timeline`, `event`, `event-wallet`, and twin all run 400 of 400 iterations. The fits on `loaded` alone stop: U5's `static-at-load` at 129 and C6's at 183. scikit-learn holds out a random 10% of rows. In U5's train table, 89.7% of held-out rows have their capture's other point in the fit part, and 99.5% have their kit or site group there. So the held-out loss falls with the train loss. The two points of a capture have the same features in 5.9% of captures, because the event columns differ.
+
+A review proposed early stopping on held-out groups and rows weighted by kit size. `prototypes/trees-grouped-es/p1_u5_val.py` refits U5's `event` pick on train each way and scores U5 val: 5,605 benign captures in 2,566 site groups and 604 phish in 250 kit groups, 262 of them in kits that train does not hold. Each interval comes from a bootstrap over site and kit groups that resets the threshold in each replicate. The frozen `event` scores a val ROC AUC up to FPR 1e-2 of 0.854 and catches 0.593 of phish at val FPR 1e-3, and 0.408 of unseen-kit phish.
+
+| Fit | Iterations | ROC AUC to 1e-2, minus frozen | TPR at 1e-3, minus frozen | Unseen-kit TPR at 1e-3, minus frozen |
+| --- | --- | --- | --- | --- |
+| Stop at the lowest log loss on 10% of train groups, then refit on all of train | 83 | -0.030 [-0.050, -0.013] | -0.043 [-0.129, +0.024] | -0.011 [-0.098, +0.044] |
+| The same, with each row weighted 1/sqrt(rows in its group) | 106 | -0.037 [-0.056, -0.018] | -0.106 [-0.185, -0.019] | -0.008 [-0.075, +0.062] |
+| 5-fold group CV over leaves, minimum leaf size, l2, and iterations, by capture ROC AUC to 1e-2 | 400 | +0.006 [-0.002, +0.015] | +0.056 [-0.017, +0.143] | +0.080 [-0.007, +0.164] |
+| No early stopping, every train row | 400 | +0.000 [-0.006, +0.006] | +0.025 [-0.065, +0.087] | +0.034 [-0.056, +0.109] |
+
+- On the 10% of train groups held out, log loss is lowest at 83 iterations and rises from 0.099 at 100 to 0.124 at 400. Capture ROC AUC to 1e-2 on the same groups is 0.786 at 50, 0.802 at 100, and 0.800 at 400. So log loss stops the fit while the ranking still gains. The group CV picks 400 iterations in all eight of its settings. Its pick is a minimum leaf size of 200 and l2 of 10, and val cannot separate it from the frozen settings.
+- The fitted model gains most on kits it saw. At val FPR 1e-3, `stage1-at-load` catches 0.231 of seen-kit phish and 0.218 of unseen-kit phish, and `event` catches 0.734 and 0.408. Early stopping on groups lowers the seen-kit share and does not raise the unseen-kit share.
+- In U6's refit report, `u5-event` catches 0.879 of the `phreshphish_kit` slice and the refit catches 0.367 of `unseen_kit`. The first slice holds pages whose kit is in PhreshPhish, not in the capture fit, and `stage1-at-load` shows the same gap there: 0.809 against 0.188. C6's 0.978 on Google Sites comes from one kit with 611 `train` captures and no benign capture on that host (Open decisions).
+
+No setting changes. The frozen models and `antiphish/u5.py` stay as they are, and `runs/c6/u6-code.sha256` pins the file until U6's `test2` run. A later unit that fits these trees can drop the early stopping, which on two-point fits only withholds 10% of rows. It can also tune the leaf size and l2 by group CV on capture ROC AUC, under its own gate. It should not stop on log loss. The prototype read U5 train and val, three runs. It read no test, `test2`, or C6 capture.
+
 ## U6. Extension
 
 - [x] An MV3 extension: a content script injects `instrument.js`, stage 1 runs as exported linear weights and tree node arrays in JavaScript, and the brand verifier runs on `@mediapipe/tasks-decision` over WebGPU. Check that WebGPU is available in the extension context.
