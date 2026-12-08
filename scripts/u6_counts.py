@@ -12,12 +12,11 @@ had them. It sets thresholds at u5.FPRS on CALIB's population benign captures, a
 columns and the estimator), <out>/select.json with the thresholds and the SHA-256 of models.pkl, and
 <out>/scores-test.parquet. A scores file holds task_id and `counts`.
 
-`score` scores a later held-out week. It refuses before select.json exists, when models.pkl is not the file
-select.json names, and when that week's scores exist. `report` joins the scores to the refit's scores file of the same
-split and compares COMPARED with scripts/u5_evaluate.py, each model at the thresholds it ships with. With labels it adds
-the `scam` and `not` phish sets and the gate's verdict, which is in-sample on CALIB, where the thresholds sit. On test2
-it refuses before the refit's report-test2.json exists, so U6's own gate reads test2 first, and it refuses to overwrite
-its report.
+`score` scores a later held-out week. `report` joins the scores to the refit's scores file of the same split and
+compares COMPARED with scripts/u5_evaluate.py, each model at the thresholds it ships with. With labels it adds the
+`scam` and `not` phish sets and the gate's verdict, which is in-sample on CALIB, where the thresholds sit. On test2 both
+refuse before the refit's report-test2.json exists, so U6's own gate reads test2 first, and both refuse to overwrite
+their output. `score` also refuses when models.pkl is not the file select.json names, and `report` without labels.
 """
 
 import argparse
@@ -100,7 +99,15 @@ def fit(args) -> None:
     print(f"wrote {models}, {args.out / 'select.json'} and {args.out / f'scores-{u6_refit.CALIB}.parquet'}")
 
 
+def after_u6(args) -> None:
+    """Exits on test2 before the refit's report-test2.json exists, so U6's own gate reads test2 first."""
+    if args.split == "test2" and not (args.refit / "report-test2.json").exists():
+        sys.exit(f"refusing --split test2: {args.refit / 'report-test2.json'} does not exist, and U6's own gate reads "
+                 "test2 first")
+
+
 def score(args) -> None:
+    after_u6(args)
     path = args.out / "select.json"
     if not path.exists():
         sys.exit(f"refusing --split {args.split}: {path} does not exist, so no model is frozen")
@@ -139,9 +146,9 @@ def gate(report: dict) -> dict:
 
 
 def report(args) -> None:
-    if args.split == "test2" and not (args.refit / "report-test2.json").exists():
-        sys.exit(f"refusing --split test2: {args.refit / 'report-test2.json'} does not exist, and U6's own gate reads "
-                 "test2 first")
+    after_u6(args)
+    if args.split == "test2" and not args.labels:
+        sys.exit("refusing --split test2 without --labels: the gate reads the hand labels")
     if args.split != u6_refit.CALIB and (args.out / f"report-{args.split}.json").exists():
         sys.exit(f"refusing --split {args.split}: {args.out / f'report-{args.split}.json'} exists, and the protocol "
                  f"reports {args.split} once")

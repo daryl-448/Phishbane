@@ -47,16 +47,22 @@ def test_the_model_reads_the_refits_columns_and_the_static_counts_and_thresholds
         f"{f:g}": threshold_at_fpr(benign, f) for f in u5.FPRS}
 
 
-def test_score_refuses_without_the_frozen_model_and_scores_test2_once(tmp_path):
+def test_score_waits_for_the_refits_report_refuses_another_model_and_scores_test2_once(tmp_path):
     _, paths, counts = fitted(tmp_path, ("train", "val", "test", "test2"))
     out = tmp_path / "counts"
     score = ["score", "--split", "test2", *paths, *counts]
     with pytest.raises(SystemExit, match="allow-test"):
         u6_counts.main(score)
+    with pytest.raises(SystemExit, match="U6's own gate"):
+        u6_counts.main([*score, "--allow-test"])
+    refit_run = ["--u5", str(tmp_path / "u5"), "--out", str(tmp_path / "refit")]
+    u6_refit.main(["score", "--split", "test2", "--allow-test", *paths, *refit_run])
+    u6_refit.main(["report", "--split", "test2", "--allow-test", *refit_run])
     frozen = (out / "models.pkl").read_bytes()
     (out / "models.pkl").write_bytes(frozen + b"\0")
     with pytest.raises(SystemExit, match="SHA-256"):
         u6_counts.main([*score, "--allow-test"])
+    assert not (out / "scores-test2.parquet").exists()
     (out / "models.pkl").write_bytes(frozen)
     u6_counts.main([*score, "--allow-test"])
     scores = pl.read_parquet(out / "scores-test2.parquet")
@@ -65,17 +71,20 @@ def test_score_refuses_without_the_frozen_model_and_scores_test2_once(tmp_path):
         u6_counts.main([*score, "--allow-test"])
 
 
-def test_the_test2_report_waits_for_the_refits_report_and_adds_scam_pages_and_the_gate(tmp_path):
+def test_the_test2_report_needs_the_refits_report_and_labels_and_adds_scam_and_not_pages_and_the_gate(tmp_path):
     _, paths, counts = fitted(tmp_path, ("train", "val", "test", "test2"))
     refit_run = ["--u5", str(tmp_path / "u5"), "--out", str(tmp_path / "refit")]
     u6_refit.main(["score", "--split", "test2", "--allow-test", *paths, *refit_run])
-    u6_counts.main(["score", "--split", "test2", "--allow-test", *paths, *counts])
     labels = labels_for(tmp_path, pl.read_parquet(tmp_path / "refit" / "scores-test2.parquet"))
-    report = ["report", "--split", "test2", "--allow-test", "--labels", str(labels), *counts]
+    report = ["report", "--split", "test2", "--allow-test", *counts]
     with pytest.raises(SystemExit, match="U6's own gate"):
-        u6_counts.main(report)
+        u6_counts.main([*report, "--labels", str(labels)])
     u6_refit.main(["report", "--split", "test2", "--allow-test", "--labels", str(labels), *refit_run])
-    u6_counts.main(report)
+    u6_counts.main(["score", "--split", "test2", "--allow-test", *paths, *counts])
+    with pytest.raises(SystemExit, match="labels"):
+        u6_counts.main(report)
+    assert not (tmp_path / "counts" / "report-test2.json").exists()
+    u6_counts.main([*report, "--labels", str(labels)])
     out = json.loads((tmp_path / "counts" / "report-test2.json").read_text())
     assert out["models"] == list(u6_counts.COMPARED)
     assert {name: s["phish"] for name, s in out["phish_sets"].items() if name != "credential_or_unsure"} == {
@@ -86,4 +95,23 @@ def test_the_test2_report_waits_for_the_refits_report_and_adds_scam_pages_and_th
     assert out["gate"]["checks"]["credential"]["holds"] is False and out["gate"]["verified"] is False
     assert "## Gate" in (tmp_path / "counts" / "report-test2.md").read_text()
     with pytest.raises(SystemExit, match="once"):
-        u6_counts.main(report)
+        u6_counts.main([*report, "--labels", str(labels)])
+
+
+def test_the_gate_holds_only_inside_every_frozen_limit():
+    def pair(lower):
+        return {"0.001": {"diff": lower + 0.05, "ci95": [lower, lower + 0.1]}}
+
+    def report(scam=0.01, credential=30, loss=-0.09, gain=0.01, notfound=5, fpr=0.00183):
+        return {"phish_sets": {
+            "scam": {"phish": 300, "paired": {"counts - refit": pair(scam)}},
+            "credential": {"phish": credential, "paired": {"counts - refit": pair(loss),
+                                                           "counts - stage1-at-load": pair(gain)}},
+            "feed": {"models": {"counts": {"shipped@0.001": {"fpr": fpr}}}},
+        }, "benign_slices": {"notfound": {"benign": 1000, "counts": {"shipped@0.001": {"benign_above": notfound}}}}}
+
+    assert u6_counts.gate(report())["verified"] is True
+    for failing, check in [({"scam": 0.0}, "scam"), ({"credential": 29}, "credential"), ({"loss": -0.10}, "credential"),
+                           ({"gain": 0.0}, "credential"), ({"notfound": 6}, "shipped"), ({"fpr": 0.00184}, "shipped")]:
+        out = u6_counts.gate(report(**failing))
+        assert out["verified"] is False and [c for c, v in out["checks"].items() if not v["holds"]] == [check], failing

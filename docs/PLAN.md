@@ -501,7 +501,7 @@ Three findings were declined. No sample of real broken links is scored, which ch
 - Read 7: `u6_refit.py fit`, which set the refit's thresholds on `test`, and `u6_refit.py report --split test`, which wrote `runs/u6/refit/report-test.md`.
 - The Codex review read `runs/u6/refit/report-test.md` and the report's JSON.
 - Read 8 (2026-12-08): `prototypes/u7-event-signals/evaluate.py test`, which compared one more input block with the refit (Signals the refit never sees, below). It changed nothing.
-- Read 9 (2026-12-08): `scripts/u6_counts.py report --split test`, an in-sample reference for the model that "The refit with StaticView counts" froze before it. It changed nothing.
+- Read 9 (2026-12-08): `scripts/u6_counts.py fit`, which set the thresholds on `test` of the model that "The refit with StaticView counts" freezes, and `scripts/u6_counts.py report --split test`, an in-sample reference read after the freeze. It changed nothing.
 
 No step above read a `test2` capture.
 
@@ -562,7 +562,7 @@ On `test` the StaticView counts caught 10 more `scam` pages than the refit and o
 
 1. Check that `runs/u6/refit/report-test2.json` exists. Run `sha256sum -c runs/u6/refit/inputs.sha256`.
 2. Run `uv run python scripts/u6_counts.py score --split test2 --allow-test`.
-3. Run `uv run python scripts/u6_counts.py report --split test2 --allow-test --labels runs/u6/refit/labels-test2.tsv`. Each step runs once and refuses to overwrite its output. `report` refuses before U6's report exists, so U6's gate reads `test2` first and does not change.
+3. Run `uv run python scripts/u6_counts.py report --split test2 --allow-test --labels runs/u6/refit/labels-test2.tsv`. Each step runs once and refuses to overwrite its output. `score` and `report` refuse before U6's report exists, so U6's gate reads `test2` first and does not change. `report` also refuses without the labels.
 4. Write the verdict here from `gate` in the JSON.
 
 **What ships.** If all three checks hold, the extension moves to `counts`, unless U6's own verdict sends it back to U5's model. Two changes come before that release. `scripts/export_extension.py` must export `runs/u6/counts/models.pkl` with its columns. `extension/src/scorer.js` must pass the StaticView counts to the trees. `view.js` already computes them for stage 1. Then a parity run as in U6, on the same 100 val captures. If any check fails, the refit stays.
