@@ -500,8 +500,46 @@ Three findings were declined. No sample of real broken links is scored, which ch
 - Reads 3 to 6: `threshold_spread.py`, four times as it grew. The last run gives the table above.
 - Read 7: `u6_refit.py fit`, which set the refit's thresholds on `test`, and `u6_refit.py report --split test`, which wrote `runs/u6/refit/report-test.md`.
 - The Codex review read `runs/u6/refit/report-test.md` and the report's JSON.
+- Read 8 (2026-12-08): `prototypes/u7-event-signals/evaluate.py test`, which compared one more input block with the refit (Signals the refit never sees, below). It changed nothing.
 
 No step above read a `test2` capture.
+
+### Signals the refit never sees (checked on val and `test`, 2026-12-08)
+
+A review proposed five more inputs for the `event` trees.
+
+1. The unstacked `url_html_dom` margin. `u5.STAGE1_RUNS` holds `url_html` and the two stacked runs, but not the linear model alone. In U3 its DOM path n-grams added +0.044 on unseen brands.
+2. The StaticView counts (`views.NUMERIC`) of each point's snapshot. The trees read the snapshot's HTML only through the stage-1 score.
+3. Each API name and `:tap` sub-count of `instrument.js` version 1. `timeline.FEATURES` sums 44 APIs into 9 categories and skips the 12 sub-counts, such as `addEventListener:key` and `setTimeout:string`.
+4. Requests to other registered domains (POSTs, documents, and the number of such domains), and nine columns at `last` minus the same columns at `loaded`. The crawler never submits a form before the cutoff, so a credential sent to a Telegram bot cannot show here. Only requests that a page sends on load can.
+5. Frame HTML and shadow roots. No capture holds them, because a snapshot saves the top document only and version 1 does not search shadow roots. They need a new capture protocol, so this check left them out (Open decisions).
+
+`prototypes/u7-event-signals/` tested proposals 1 to 4. Every fit uses the refit's recipe: the population phish and every benign capture with decision points, with U5's tree settings. Fits differ only in their input columns. The rule in that folder's `DECISIONS.md` was written before any candidate was scored.
+
+- Fit on `train` and score val with tree seeds 0, 1, and 2. Keep a block when adding it to the refit's columns raises the mean val ROC AUC up to FPR 1e-2 by more than the base's seed spread, 0.0055, and when removing it from all five blocks lowers that mean.
+- Confirm the kept blocks on U5's spent `test` week, fitted on `train` and `val`. Their ROC AUC and their credential TPR at test FPR 1e-3 must both be at least the refit's. Otherwise nothing changes.
+
+On val, 604 population phish in 238 kit groups (255 in kits that `train` does not hold, 30 hand-labelled `credential`) face 5,605 benign captures in 2,566 site groups. Each cell is the mean over the three seeds.
+
+| Inputs | ROC AUC to 1e-2 | TPR at 1e-3 | Unseen-kit TPR at 1e-3 | Credential TPR at 1e-3 |
+| --- | --- | --- | --- | --- |
+| The refit's columns | 0.860 | 0.640 | 0.464 | 0.800 |
+| Plus the `url_html_dom` margin | 0.859 | 0.628 | 0.444 | 0.722 |
+| Plus the StaticView counts | 0.877 | 0.673 | 0.482 | 0.833 |
+| Plus the API names and sub-counts | 0.863 | 0.607 | 0.384 | 0.678 |
+| Plus the third-party requests | 0.864 | 0.633 | 0.451 | 0.778 |
+| Plus `last` minus `loaded` | 0.860 | 0.642 | 0.465 | 0.778 |
+| All five blocks | 0.882 | 0.688 | 0.516 | 0.811 |
+| All five without the StaticView counts | 0.870 | 0.646 | 0.468 | 0.767 |
+
+- Only the StaticView counts pass the rule. With seed 0 they add +0.015 [+0.003, +0.031] to ROC AUC and +0.055 [+0.006, +0.139] to TPR at 1e-3. Each interval comes from a bootstrap over site and kit groups that resets the threshold in each replicate.
+- The API block lowers unseen-kit TPR by 0.08. Its 56 columns let the trees learn kits that `train` holds. The margin, the request counts, and the differences each move ROC AUC by less than the seed spread. All five blocks beat the StaticView counts alone by 0.005, which is also inside the spread.
+- On `test`, fitted on `train` and `val`, the refit's columns with seed 0 reproduce the frozen refit's risk on all 39,597 captures, so the comparison is against the shipped model. The StaticView counts raise ROC AUC from 0.883 to 0.895, +0.013 [+0.002, +0.029], and TPR on all 2,767 feed-labelled phish at 1e-3 from 0.659 to 0.699, +0.040 [-0.018, +0.108]. They lower not-found flags at 1e-3 from 7 to 4 of 10,015.
+- They catch 70 of the 94 hand-labelled `credential` captures at test FPR 1e-3, against the refit's 71, a difference of -0.011 [-0.205, +0.075]. The mean over three seeds is 0.730, against 0.759 for the refit's columns. Their extra flags are `scam` pages (200 of 302, against 190) and `unsure` pages (114 of 152, against 102). Thresholds sit on `test`, as the refit's do.
+
+Credential TPR fails the confirm rule, so no new model is frozen. The refit stays the shipped model, and `test2` scores only what its protocol froze. The StaticView counts help on feed pages as a whole, and on scam pages most, but not on the credential pages that the gate counts. With 30 val and 94 test `credential` captures, neither week can resolve a few points either way. Only a sheet like `test2`'s 800 cards could.
+
+The prototype ran `evaluate.py val` once and `evaluate.py test --configs base,base+static` once, which is read 8 of `test` scores since U5 closed. `extract.py` decoded every U4 capture file from 2026-11-21 on, which is how `scripts/replay.py --split test` finds a capture's split. It computed features only for `train`, `val`, and `test` captures. It scored no `test2` capture and read no C6 capture.
 
 ## Crypto scam units
 
@@ -1095,4 +1133,6 @@ Five findings were declined or met another way.
 - **How long the C5 droplet stays up (C6).** C6's held-out week runs on it until 2026-12-13 22:33:11 UTC, with the deploy of `e67e4c3`. Stopping it sooner ends `test` at that moment. After the pull of 2026-12-13 nothing needs it, so the operator can stop it then or keep it for a later capture unit.
 - **Whether to capture benign pages on the hosts that scam pages use (C6).** No benign capture of C5's week is on `sites.google.com`, and 611 `train` and 359 `val` population scam captures are, in one kit group. So C6 cannot tell a model that learned that kit from one that learned the platform, and the same holds for `weebly.com`, `mintlify.app`, and other site builders. A later capture unit could add legitimate pages on those hosts to the benign lists. It needs a source of such pages, and it cannot change C6's held-out week.
 - **Which labeller decides a scam class (C6).** On `val` a Codex labeller and a Claude Opus labeller agree on gate membership for 64% of cards (kappa 0.23). Codex calls a lure page with no visible form `unsure`, and Opus calls it by the scam it leads to. C6 keeps the Codex labels as the gate and reports the Opus reading beside it (Amendment 1). A hand check of a sample by the operator would say which reading is closer.
+- **Whether a later capture protocol saves frame HTML and searches shadow roots (U6).** A snapshot holds the top document's HTML only, and `instrument.js` does not look for credential fields inside shadow roots. In C5's check 2, two Google Sites pages showed their content in a cross-origin frame. No existing capture can measure what the change would add. It needs a new protocol version, a capture week on it, and the same change in the extension, so it fits a later capture unit, after C6's held-out week ends.
+- **Whether the extension should weigh scam pages beside credential pages (U6).** The StaticView counts raise the refit's flags on feed pages and on `scam` pages, but not on `credential` pages, the gate population (Signals the refit never sees). If a warning on a fake shop or an investment lure counts as a catch, a gate on `scam` pages could adopt them. That gate would have to be written before the week it scores.
 - **Gambling is postponed (2026-11-25).** The three research threads of 2026-11-24 hold its leads. None of them found a dataset that separates scam or illegal gambling sites from licensed operators.
