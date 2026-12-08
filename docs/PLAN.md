@@ -541,6 +541,33 @@ Credential TPR fails the confirm rule, so no new model is frozen. The refit stay
 
 The prototype ran `evaluate.py val` once and `evaluate.py test --configs base,base+static` once, which is read 8 of `test` scores since U5 closed. `extract.py` decoded every U4 capture file from 2026-11-21 on, which is how `scripts/replay.py --split test` finds a capture's split. It computed features only for `train`, `val`, and `test` captures. It scored no `test2` capture and read no C6 capture.
 
+Later on 2026-12-08 the operator chose to test the StaticView counts on `test2` under a gate on scam pages. The next section freezes that test.
+
+### The refit with StaticView counts (protocol frozen 2026-12-08, before any `test2` capture was scored)
+
+On `test` the StaticView counts caught 10 more `scam` pages than the refit and one fewer `credential` page (previous section). A warning on a fake shop or an investment lure helps a user too, so this section asks whether they catch more scam pages on a week no model has read, without giving up credential pages. It scores them once on `test2`, after U6's own gate has read that week.
+
+**Model.** `scripts/u6_counts.py fit` fits the refit's pick with `views.NUMERIC` of each point's snapshot as 10 more columns. The pick is boosted trees with U5's settings on the `url_html` score, the brand block, and the event features at `loaded` and `last`. The fit set, the groups, and the calibration week are the refit's. The fit set is the population phish and every benign capture with decision points of `train` and `val`. The groups join `train`, `val`, and `test`. The thresholds sit on `test`'s 18,062 population benign captures. The report calls the model `counts`. `runs/u6/counts/models.pkl` has SHA-256 `52954da0761385a7103abcdbbd704678675c0b79eebc15a73de3bf71e454b28f`, which `runs/u6/counts/select.json` records, and `score` refuses any other file. Its risks equal the prototype's `base+static` with seed 0 on all 39,597 `test` captures.
+
+**Verified when** all three checks hold on `test2`. `scripts/u6_counts.py report` writes them as `gate` in `runs/u6/counts/report-test2.json`, at full precision, with the constants at the top of the script.
+
+1. **Scam pages.** On hand-labelled `scam` captures at `test2` FPR 1e-3, `counts` minus `refit` has a 95% interval above zero. The interval comes from the paired bootstrap of U5's report, which resamples benign site groups and phish kit groups and resets each threshold in each replicate.
+2. **Credential pages.** On hand-labelled `credential` captures at `test2` FPR 1e-3, `counts` minus `refit` has a lower end above -0.10, and `counts` minus `stage1-at-load` has a lower end above zero. Fewer than 30 `credential` captures fail the check. The -0.10 is the tolerance of U6's check 3.
+3. **The shipped threshold.** At its shipped 1e-3 threshold, `counts` flags at most 0.5% of benign `notfound` captures. Its FPR over population benign captures is at most 0.00183, the upper end of U6's check 2. That end comes from the refit's threshold simulation on the same 8,275 calibration groups. Nobody ran the simulation for `counts`.
+
+**Labels.** The `test2` sheet that U6 draws and labels (seed 4, U6's "Labels"). No new sheet is drawn. The labellers' brief calls a page `scam` when it is a scam that asks for no password, code, card, or wallet secret, such as a fake shop, an investment pitch, or an account-appeal form.
+
+**Steps after U6's step 8.** U6's run does its steps 1 to 8 first, and these follow.
+
+1. Check that `runs/u6/refit/report-test2.json` exists. Run `sha256sum -c runs/u6/refit/inputs.sha256`.
+2. Run `uv run python scripts/u6_counts.py score --split test2 --allow-test`.
+3. Run `uv run python scripts/u6_counts.py report --split test2 --allow-test --labels runs/u6/refit/labels-test2.tsv`. Each step runs once and refuses to overwrite its output. `report` refuses before U6's report exists, so U6's gate reads `test2` first and does not change.
+4. Write the verdict here from `gate` in the JSON.
+
+**What ships.** If all three checks hold, the extension moves to `counts`, unless U6's own verdict sends it back to U5's model. Two changes come before that release. `scripts/export_extension.py` must export `runs/u6/counts/models.pkl` with its columns. `extension/src/scorer.js` must pass the StaticView counts to the trees. `view.js` already computes them for stage 1. Then a parity run as in U6, on the same 100 val captures. If any check fails, the refit stays.
+
+**Limits.** Labels come from one model family, as in U5 and U6. On U5's test sheet, 97 of the 302 `scam` cards named Meta or Facebook, and 80 of those were one account-appeal campaign. So a few kits can carry the scam number, and the bootstrap over kit groups widens the interval to match. `counts` reads `html_length`, and feed scam pages are often small, so part of a gain may come from dead or thin pages. The report gives the hand-labelled `not` pages as their own set beside it.
+
 ## Crypto scam units
 
 These units answer the second research question in [DESIGN.md](DESIGN.md). C1 and C2 are done, C2 says go for C3, and C3 picked `union` on its crypto val on 2026-11-28. C4 built protocol version 2 on 2026-11-28, with tests on local fixture pages only. C5 started on 2026-11-28 on a second droplet. C6 started on 2026-12-07. Its protocol is frozen, and its held-out week ends on 2026-12-13.
@@ -1134,5 +1161,5 @@ Five findings were declined or met another way.
 - **Whether to capture benign pages on the hosts that scam pages use (C6).** No benign capture of C5's week is on `sites.google.com`, and 611 `train` and 359 `val` population scam captures are, in one kit group. So C6 cannot tell a model that learned that kit from one that learned the platform, and the same holds for `weebly.com`, `mintlify.app`, and other site builders. A later capture unit could add legitimate pages on those hosts to the benign lists. It needs a source of such pages, and it cannot change C6's held-out week.
 - **Which labeller decides a scam class (C6).** On `val` a Codex labeller and a Claude Opus labeller agree on gate membership for 64% of cards (kappa 0.23). Codex calls a lure page with no visible form `unsure`, and Opus calls it by the scam it leads to. C6 keeps the Codex labels as the gate and reports the Opus reading beside it (Amendment 1). A hand check of a sample by the operator would say which reading is closer.
 - **Whether a later capture protocol saves frame HTML and searches shadow roots (U6).** A snapshot holds the top document's HTML only, and `instrument.js` does not look for credential fields inside shadow roots. In C5's check 2, two Google Sites pages showed their content in a cross-origin frame. No existing capture can measure what the change would add. It needs a new protocol version, a capture week on it, and the same change in the extension, so it fits a later capture unit, after C6's held-out week ends.
-- **Whether the extension should weigh scam pages beside credential pages (U6).** The StaticView counts raise the refit's flags on feed pages and on `scam` pages, but not on `credential` pages, the gate population (Signals the refit never sees). If a warning on a fake shop or an investment lure counts as a catch, a gate on `scam` pages could adopt them. That gate would have to be written before the week it scores.
+- **Whether the extension should weigh scam pages beside credential pages (U6). Decided 2026-12-08: test it on `test2`.** U6's "The refit with StaticView counts" freezes the gate. The StaticView counts raise the refit's flags on feed pages and on `scam` pages, but not on `credential` pages, the gate population (Signals the refit never sees). If a warning on a fake shop or an investment lure counts as a catch, a gate on `scam` pages could adopt them. That gate would have to be written before the week it scores.
 - **Gambling is postponed (2026-11-25).** The three research threads of 2026-11-24 hold its leads. None of them found a dataset that separates scam or illegal gambling sites from licensed operators.

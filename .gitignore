@@ -43,3 +43,7 @@ runs/c6/static/*
 runs/c6/static/dev/*
 runs/c6/static/heldout/*
 !runs/c6/static/*/report.*
+!runs/u6/counts/
+runs/u6/counts/*
+!runs/u6/counts/select.json
+!runs/u6/counts/report-*
