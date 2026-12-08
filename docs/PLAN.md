@@ -506,12 +506,12 @@ No step above read a `test2` capture.
 
 ### Signals the refit never sees (checked on val and `test`, 2026-12-08)
 
-A review proposed five more inputs for the `event` trees.
+A review proposed five more inputs for the `event` trees. The prototype splits the fourth into two blocks, so it tests five blocks from the first four proposals.
 
 1. The unstacked `url_html_dom` margin. `u5.STAGE1_RUNS` holds `url_html` and the two stacked runs, but not the linear model alone. In U3 its DOM path n-grams added +0.044 on unseen brands.
-2. The StaticView counts (`views.NUMERIC`) of each point's snapshot. The trees read the snapshot's HTML only through the stage-1 score.
+2. The StaticView counts (`views.NUMERIC`) of each point's snapshot. The trees read the snapshot's HTML only through the stage-1 score and the brand features.
 3. Each API name and `:tap` sub-count of `instrument.js` version 1. `timeline.FEATURES` sums 44 APIs into 9 categories and skips the 12 sub-counts, such as `addEventListener:key` and `setTimeout:string`.
-4. Requests to other registered domains (POSTs, documents, and the number of such domains), and nine columns at `last` minus the same columns at `loaded`. The crawler never submits a form before the cutoff, so a credential sent to a Telegram bot cannot show here. Only requests that a page sends on load can.
+4. Requests to other registered domains (POSTs, documents, and the number of such domains), and nine columns at `last` minus the same columns at `loaded`. The crawler never submits a form before the cutoff, so a credential sent to a Telegram bot cannot show here. Only requests that a page sends before the cutoff can.
 5. Frame HTML and shadow roots. No capture holds them, because a snapshot saves the top document only and version 1 does not search shadow roots. They need a new capture protocol, so this check left them out (Open decisions).
 
 `prototypes/u7-event-signals/` tested proposals 1 to 4. Every fit uses the refit's recipe: the population phish and every benign capture with decision points, with U5's tree settings. Fits differ only in their input columns. The rule in that folder's `DECISIONS.md` was written before any candidate was scored.
@@ -519,20 +519,20 @@ A review proposed five more inputs for the `event` trees.
 - Fit on `train` and score val with tree seeds 0, 1, and 2. Keep a block when adding it to the refit's columns raises the mean val ROC AUC up to FPR 1e-2 by more than the base's seed spread, 0.0055, and when removing it from all five blocks lowers that mean.
 - Confirm the kept blocks on U5's spent `test` week, fitted on `train` and `val`. Their ROC AUC and their credential TPR at test FPR 1e-3 must both be at least the refit's. Otherwise nothing changes.
 
-On val, 604 population phish in 238 kit groups (255 in kits that `train` does not hold, 30 hand-labelled `credential`) face 5,605 benign captures in 2,566 site groups. Each cell is the mean over the three seeds.
+On val, 604 population phish in 250 kit groups (262 in kits that `train` does not hold, 30 hand-labelled `credential`) face 5,605 benign captures in 2,566 site groups. Groups join `train` and `val` captures only, as U5's val did. Each cell is the mean over the three seeds.
 
 | Inputs | ROC AUC to 1e-2 | TPR at 1e-3 | Unseen-kit TPR at 1e-3 | Credential TPR at 1e-3 |
 | --- | --- | --- | --- | --- |
-| The refit's columns | 0.860 | 0.640 | 0.464 | 0.800 |
-| Plus the `url_html_dom` margin | 0.859 | 0.628 | 0.444 | 0.722 |
-| Plus the StaticView counts | 0.877 | 0.673 | 0.482 | 0.833 |
-| Plus the API names and sub-counts | 0.863 | 0.607 | 0.384 | 0.678 |
-| Plus the third-party requests | 0.864 | 0.633 | 0.451 | 0.778 |
-| Plus `last` minus `loaded` | 0.860 | 0.642 | 0.465 | 0.778 |
-| All five blocks | 0.882 | 0.688 | 0.516 | 0.811 |
-| All five without the StaticView counts | 0.870 | 0.646 | 0.468 | 0.767 |
+| The refit's columns | 0.860 | 0.640 | 0.457 | 0.800 |
+| Plus the `url_html_dom` margin | 0.859 | 0.628 | 0.442 | 0.722 |
+| Plus the StaticView counts | 0.877 | 0.673 | 0.478 | 0.833 |
+| Plus the API names and sub-counts | 0.863 | 0.607 | 0.380 | 0.678 |
+| Plus the third-party requests | 0.864 | 0.633 | 0.444 | 0.778 |
+| Plus `last` minus `loaded` | 0.860 | 0.642 | 0.461 | 0.778 |
+| All five blocks | 0.882 | 0.688 | 0.515 | 0.811 |
+| All five without the StaticView counts | 0.870 | 0.646 | 0.463 | 0.767 |
 
-- Only the StaticView counts pass the rule. With seed 0 they add +0.015 [+0.003, +0.031] to ROC AUC and +0.055 [+0.006, +0.139] to TPR at 1e-3. Each interval comes from a bootstrap over site and kit groups that resets the threshold in each replicate.
+- Only the StaticView counts pass the rule. With seed 0 they add +0.015 [+0.004, +0.029] to ROC AUC and +0.055 [+0.003, +0.131] to TPR at 1e-3. Each interval comes from a bootstrap over site and kit groups that resets the threshold in each replicate.
 - The API block lowers unseen-kit TPR by 0.08. Its 56 columns let the trees learn kits that `train` holds. The margin, the request counts, and the differences each move ROC AUC by less than the seed spread. All five blocks beat the StaticView counts alone by 0.005, which is also inside the spread.
 - On `test`, fitted on `train` and `val`, the refit's columns with seed 0 reproduce the frozen refit's risk on all 39,597 captures, so the comparison is against the shipped model. The StaticView counts raise ROC AUC from 0.883 to 0.895, +0.013 [+0.002, +0.029], and TPR on all 2,767 feed-labelled phish at 1e-3 from 0.659 to 0.699, +0.040 [-0.018, +0.108]. They lower not-found flags at 1e-3 from 7 to 4 of 10,015.
 - They catch 70 of the 94 hand-labelled `credential` captures at test FPR 1e-3, against the refit's 71, a difference of -0.011 [-0.205, +0.075]. The mean over three seeds is 0.730, against 0.759 for the refit's columns. Their extra flags are `scam` pages (200 of 302, against 190) and `unsure` pages (114 of 152, against 102). Thresholds sit on `test`, as the refit's do.
