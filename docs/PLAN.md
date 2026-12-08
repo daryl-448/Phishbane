@@ -501,6 +501,7 @@ Three findings were declined. No sample of real broken links is scored, which ch
 - Read 7: `u6_refit.py fit`, which set the refit's thresholds on `test`, and `u6_refit.py report --split test`, which wrote `runs/u6/refit/report-test.md`.
 - The Codex review read `runs/u6/refit/report-test.md` and the report's JSON.
 - Read 8 (2026-12-08): `prototypes/u7-event-signals/evaluate.py test`, which compared one more input block with the refit (Signals the refit never sees, below). It changed nothing.
+- Read 9 (2026-12-08): `scripts/u6_counts.py report --split test`, an in-sample reference for the model that "The refit with StaticView counts" froze before it. It changed nothing.
 
 No step above read a `test2` capture.
 
@@ -567,6 +568,18 @@ On `test` the StaticView counts caught 10 more `scam` pages than the refit and o
 **What ships.** If all three checks hold, the extension moves to `counts`, unless U6's own verdict sends it back to U5's model. Two changes come before that release. `scripts/export_extension.py` must export `runs/u6/counts/models.pkl` with its columns. `extension/src/scorer.js` must pass the StaticView counts to the trees. `view.js` already computes them for stage 1. Then a parity run as in U6, on the same 100 val captures. If any check fails, the refit stays.
 
 **Limits.** Labels come from one model family, as in U5 and U6. On U5's test sheet, 97 of the 302 `scam` cards named Meta or Facebook, and 80 of those were one account-appeal campaign. So a few kits can carry the scam number, and the bootstrap over kit groups widens the interval to match. `counts` reads `html_length`, and feed scam pages are often small, so part of a gain may come from dead or thin pages. The report gives the hand-labelled `not` pages as their own set beside it.
+
+**Reference on `test` (read 9, after the freeze in 68f2500).** `scripts/u6_counts.py report --split test --allow-test --labels runs/u5/labels-test.tsv` wrote `runs/u6/counts/report-test.md`. Both models' thresholds sit on `test`, so these numbers are in-sample, and they show how much the checks can resolve on one week.
+
+| Phish set at test FPR 1e-3 | Captures (kit groups) | `refit` | `counts` | `counts` minus `refit` |
+| --- | --- | --- | --- | --- |
+| `scam` | 302 (87) | 0.629 | 0.662 | +0.033 [-0.024, +0.128] |
+| `credential` | 94 (45) | 0.755 | 0.745 | -0.011 [-0.198, +0.069] |
+| `not` | 252 (101) | 0.663 | 0.659 | -0.004 [-0.050, +0.063] |
+| All feed phish | 2,767 (750) | 0.659 | 0.699 | +0.040 [-0.018, +0.110] |
+
+- On this week the gate would fail checks 1 and 2 and pass check 3. Check 3 holds with 4 of 10,015 not-found pages flagged, against 7 for `refit`, and `counts` minus `stage1-at-load` on `credential` is +0.426 [+0.226, +0.671]. So `test2` verifies `counts` only if it gains clearly more scam pages than it did here, and loses fewer credential pages. A result like this week's ends not verified, and the refit stays.
+- The gate stays as frozen. Widening it after this read would fit it to `test`.
 
 ## Crypto scam units
 
