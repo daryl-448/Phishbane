@@ -524,11 +524,11 @@ On val, 604 population phish in 250 kit groups (262 in kits that `train` does no
 | Inputs | ROC AUC to 1e-2 | TPR at 1e-3 | Unseen-kit TPR at 1e-3 | Credential TPR at 1e-3 |
 | --- | --- | --- | --- | --- |
 | The refit's columns | 0.860 | 0.640 | 0.457 | 0.800 |
-| Plus the `url_html_dom` margin | 0.859 | 0.628 | 0.442 | 0.722 |
+| Plus the `url_html_dom` margin | 0.859 | 0.628 | 0.441 | 0.722 |
 | Plus the StaticView counts | 0.877 | 0.673 | 0.478 | 0.833 |
 | Plus the API names and sub-counts | 0.863 | 0.607 | 0.380 | 0.678 |
 | Plus the third-party requests | 0.864 | 0.633 | 0.444 | 0.778 |
-| Plus `last` minus `loaded` | 0.860 | 0.642 | 0.461 | 0.778 |
+| Plus `last` minus `loaded` | 0.859 | 0.642 | 0.461 | 0.778 |
 | All five blocks | 0.882 | 0.688 | 0.515 | 0.811 |
 | All five without the StaticView counts | 0.870 | 0.646 | 0.463 | 0.767 |
 
