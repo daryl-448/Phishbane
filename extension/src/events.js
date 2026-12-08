@@ -68,6 +68,24 @@ export class Seen {
     this.navigations = events.filter((e) => e && e.src === 'crawler' && e.type === 'nav');
     this.navTimes = this.navigations.map((n) => n.t);
     this.requests = record.requests.filter((q) => q.t < horizon);
+
+    this.requestTypes = Object.fromEntries(REQUEST_TYPES.map((k) => [k, 0]));
+    for (const q of this.requests) this.requestTypes[REQUEST_TYPES.includes(q.type) ? q.type : 'other']++;
+
+    this.parties = { first: 0, third: 0 };
+    for (const q of this.requests) {
+      const d = domain(q.url);
+      if (d) this.parties[d === domain(this.urlAt(q.t)) ? 'first' : 'third']++;
+    }
+
+    const latest = new Map();
+    for (const e of this.of('counts')) if (isObject(e.counts)) latest.set(e.doc, e.counts);
+    this.calls = Object.fromEntries(Object.keys(API_CATEGORIES).map((c) => [c, 0]));
+    for (const counts of latest.values()) {
+      for (const [api, n] of Object.entries(counts)) if (CATEGORY.has(api)) this.calls[CATEGORY.get(api)] += number(n);
+    }
+
+    this.firstCategories = new Set(this.of('api_first').map((e) => CATEGORY.get(pyStr(e.api).split(':')[0])));
   }
 
   of(type) { return this.page.get(type) || []; }
@@ -76,35 +94,6 @@ export class Seen {
     const navs = this.navigations.slice(0, bisectRight(this.navTimes, t));
     for (let i = navs.length - 1; i >= 0; i--) if (web(navs[i].url)) return navs[i].url;
     return this.taskUrl;
-  }
-
-  requestTypes() {
-    const out = Object.fromEntries(REQUEST_TYPES.map((k) => [k, 0]));
-    for (const q of this.requests) out[REQUEST_TYPES.includes(q.type) ? q.type : 'other']++;
-    return out;
-  }
-
-  parties() {
-    const out = { first: 0, third: 0 };
-    for (const q of this.requests) {
-      const d = domain(q.url);
-      if (d) out[d === domain(this.urlAt(q.t)) ? 'first' : 'third']++;
-    }
-    return out;
-  }
-
-  calls() {
-    const latest = new Map();
-    for (const e of this.of('counts')) if (isObject(e.counts)) latest.set(e.doc, e.counts);
-    const out = Object.fromEntries(Object.keys(API_CATEGORIES).map((c) => [c, 0]));
-    for (const counts of latest.values()) {
-      for (const [api, n] of Object.entries(counts)) if (CATEGORY.has(api)) out[CATEGORY.get(api)] += number(n);
-    }
-    return out;
-  }
-
-  firstCategories() {
-    return new Set(this.of('api_first').map((e) => CATEGORY.get(pyStr(e.api).split(':')[0])));
   }
 
   sinceFirstDoc(type) {
@@ -124,12 +113,12 @@ export const FEATURES = {
   nav_domains: (s) => new Set(s.navigations.filter((n) => web(n.url)).map((n) => domain(n.url))).size,
   offsite: (s) => domain(s.urlAt()) !== domain(s.taskUrl),
   requests: (s) => s.requests.length,
-  ...Object.fromEntries(REQUEST_TYPES.map((k) => [`req_${k}`, (s) => s.requestTypes()[k]])),
+  ...Object.fromEntries(REQUEST_TYPES.map((k) => [`req_${k}`, (s) => s.requestTypes[k]])),
   req_post: (s) => s.requests.filter((q) => q.method === 'POST').length,
-  req_first_party: (s) => s.parties().first,
-  req_third_party: (s) => s.parties().third,
-  ...Object.fromEntries(Object.keys(API_CATEGORIES).map((c) => [`api_${c}`, (s) => s.firstCategories().has(c)])),
-  ...Object.fromEntries(Object.keys(API_CATEGORIES).map((c) => [`calls_${c}`, (s) => Math.log1p(s.calls()[c])])),
+  req_first_party: (s) => s.parties.first,
+  req_third_party: (s) => s.parties.third,
+  ...Object.fromEntries(Object.keys(API_CATEGORIES).map((c) => [`api_${c}`, (s) => s.firstCategories.has(c)])),
+  ...Object.fromEntries(Object.keys(API_CATEGORIES).map((c) => [`calls_${c}`, (s) => Math.log1p(s.calls[c])])),
   ...Object.fromEntries(MUTATION_FIELDS.map((f) => [`mut_${f}`,
     (s) => s.of('mutations').reduce((a, e) => a + number(e[f]), 0)])),
   ...Object.fromEntries(FIELD_KINDS.map((k) => [`cred_${k}`, count('credential_field', (e) => e.kind === k)])),
