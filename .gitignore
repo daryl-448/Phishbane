@@ -29,6 +29,8 @@ runs/u6/refit/*
 !runs/u6/refit/select.json
 !runs/u6/refit/report-*
 !runs/u6/refit/inputs.sha256
+!runs/u6/refit/manifest-*.tsv
+!runs/u6/refit/labels-*.tsv
 !runs/c6/*.sha256
 !runs/c6/manifest-*.tsv
 !runs/c6/report-*
