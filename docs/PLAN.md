@@ -511,6 +511,12 @@ Three findings were declined. No sample of real broken links is scored, which ch
 
 No step above read a `test2` capture.
 
+#### Run on `test2` (2026-12-12)
+
+**Window (steps 1 and 2).** `capture/deploy/ctl.sh u4 pull` ran at 09:15 UTC, 34 minutes after the window ended. The droplet's `/opt/anti-phish/capture/VERSION` printed `cb54c750e10a64b5e4f8173f689745591853977c`. `scripts/capture_review.py summary` over the frozen window found 42,958 captures, both classes on every UTC day from 2026-12-05 to 2026-12-11, and a longest gap between captures of 161 s. But no capture started after 2026-12-11 23:16:55.746 UTC. At 23:17:09.889 the crawler logged `free disk 2.00 GB is below 2 GB; not claiming`, and it claimed no task from then until the pull, when 1.97 GB was free. So a gap of 9.4 hours falls in the window, and 2026-12-12 has no capture. By step 2, `test2` ends where the gap starts, at 2026-12-11 23:17:09.889 UTC. Over that window every UTC day holds both classes, and the longest gap is 161 s. The droplet's disk filled faster than the 0.6 GB a day estimated at the freeze, and nothing was deployed.
+
+**Deviation, written before any `test2` score was read.** Step 2 says to set that end in `timeline.SPLITS`. `SPLITS` keeps 2026-12-12 08:41:29. No capture started between 23:17:09.889 and 08:41:29, so each capture gets the same split under either end, and the late-capture rule drops the same captures. The scored set is the same. The scheduled run that scores "The refit with StaticView counts" runs `sha256sum -c runs/c6/u6-code.sha256`, which pins `antiphish/timeline.py`, and stops if any line fails. An edit to `SPLITS` would block that run and change no number here.
+
 ### Signals the refit never sees (checked on val and `test`, 2026-12-08)
 
 A review proposed five more inputs for the `event` trees. The prototype splits the fourth into two blocks, so it tests five blocks from the first four proposals.
