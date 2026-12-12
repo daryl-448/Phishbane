@@ -21,7 +21,7 @@ This plan orders the work toward the research question in [DESIGN.md](DESIGN.md)
 | U3 | Structure features for stage 1: DOM path n-grams and stacked trees, with SpecularNet as the comparison (done) | U0 | U1, U2, U4 |
 | U4 | Live capture: an instrumentation script, a crawler, and a daily feed (gate closed 2026-11-28; the crawler keeps running for U5) | none | U1, U2, U3 |
 | U5 | Event-driven risk model on captured timelines (done, 2026-12-06: `event` 0.638 against stage 1's 0.319 on credential phish at FPR 1e-3) | U2, U4 | none |
-| U6 | MV3 browser extension built from the same scripts and models (gate met 2026-12-06; the refit for U5's findings is frozen and waits on `test2`, which ends 2026-12-12 08:41:29 UTC) | U2, U5 | none |
+| U6 | MV3 browser extension built from the same scripts and models (gate met 2026-12-06; the refit for U5's findings met its gate on `test2` on 2026-12-12: 0.843 against `u5-event`'s 0.745 on credential phish at FPR 1e-3, and 3 of 8,701 not-found pages flagged against 389, so the extension keeps the refit) | U2, U5 | none |
 | C1 | Crypto slices of the PhreshPhish benchmark, by a frozen rule (done) | none | C4 |
 | C2 | Unchanged stage 1 on public crypto scam datasets (done, go) | C1 | C4 |
 | C3 | A crypto model on val, if C2 finds a gap (picked on val: `union`) | C2's go, U5's `stack` refit | C4, C5 |
@@ -516,6 +516,64 @@ No step above read a `test2` capture.
 **Window (steps 1 and 2).** `capture/deploy/ctl.sh u4 pull` ran at 09:15 UTC, 34 minutes after the window ended. The droplet's `/opt/anti-phish/capture/VERSION` printed `cb54c750e10a64b5e4f8173f689745591853977c`. `scripts/capture_review.py summary` over the frozen window found 42,958 captures, both classes on every UTC day from 2026-12-05 to 2026-12-11, and a longest gap between captures of 161 s. But no capture started after 2026-12-11 23:16:55.746 UTC. At 23:17:09.889 the crawler logged `free disk 2.00 GB is below 2 GB; not claiming`, and it claimed no task from then until the pull, when 1.97 GB was free. So a gap of 9.4 hours falls in the window, and 2026-12-12 has no capture. By step 2, `test2` ends where the gap starts, at 2026-12-11 23:17:09.889 UTC. Over that window every UTC day holds both classes, and the longest gap is 161 s. The droplet's disk filled faster than the 0.6 GB a day estimated at the freeze, and nothing was deployed.
 
 **Deviation, written before any `test2` score was read.** Step 2 says to set that end in `timeline.SPLITS`. `SPLITS` keeps 2026-12-12 08:41:29. No capture started between 23:17:09.889 and 08:41:29, so each capture gets the same split under either end, and the late-capture rule drops the same captures. The scored set is the same. The scheduled run that scores "The refit with StaticView counts" runs `sha256sum -c runs/c6/u6-code.sha256`, which pins `antiphish/timeline.py`, and stops if any line fails. An edit to `SPLITS` would block that run and change no number here.
+
+**Steps 3 to 8.** `sha256sum -c runs/u6/refit/inputs.sha256` passed before the manifest and again before the scoring. The manifest lists 42,934 records (8f3a508). Replay found 11,904 phish and 31,030 benign captures, 9,828 and 27,976 of them with decision points, 75,608 points in all. The draw's key (12e4b04) and then the labels (f61504b) were committed before any model scored a `test2` capture. Stage 1 scored the 75,608 points. The brand check ran with the network down: 66,014 claims, 32,398 verifier calls, 65 minutes. `u5_manifest.py --check` matched all 42,934 records. `score` ran at 10:50 UTC, and `report` once at 10:53:55 UTC.
+
+**Labels.** Seven Codex labellers (`gpt-6.2-sol` at `xhigh`) took 150 cards each, blind to class, feed, filter, and score, and each viewed every screenshot of its part. Their brief gave the sheet's four labels and two lines of this plan: U5's rule that a complete, well-formed login page of a real service is `unsure`, and the counts section's account-appeal form as an example of `scam`.
+
+| Sample | `credential` | `scam` | `not` | `unsure` | U5's `test` sheet |
+| --- | --- | --- | --- | --- | --- |
+| 800 population phish | 102 | 405 | 129 | 164 | 94, 302, 252, 152 |
+| 50 dropped phish | 0 | 0 | 6 | 44 | 0, 0, 43, 7 |
+| 200 population benign | 1 | 1 | 170 | 28 | 0, 0, 177, 23 |
+
+- `credential` is 12.8% of the population phish (Wilson 95% interval 10.6% to 15.2%), against 11.8% on `test`. Fewer pages are `not` and more are `scam`. Most of the `scam` notes describe investment pitches that collect contact details, and fake prize or shop pages. Nothing here says whether the week or the labellers moved the share.
+- By their notes, 32 of the 44 `unsure` dropped pages show Cloudflare's suspected-phishing interstitial, and most of the rest are other Cloudflare screens, blank pages, 403s, or not-found pages. U5's labellers called such pages `not`. Neither reading finds a live phish among the 50 dropped pages.
+- One population benign card is `credential` and one `scam`. They stay benign in the report, as the feed and Tranco labels decide the class.
+
+**Verdict: the gate is met.** `runs/u6/refit/report-test2.json` holds the numbers below at full precision. 15,750 population benign captures in 7,171 site groups set each `test2` threshold. The refit's shipped thresholds are 1.7459 at 1e-3 and -1.0346 at 1e-2, from `test`.
+
+1. **Generated not-found pages: holds.** At its shipped 1e-3 threshold, the refit flags 3 of 8,701 benign `notfound` captures, 0.000345 (0.034%). The limit is 0.5%. `u5-event` at its shipped 1e-3 threshold flags 389, 0.0447. At the shipped 1e-2 thresholds they flag 43 and 1,247.
+2. **The shipped 1e-3 threshold: holds.** At its shipped 1e-3 threshold the refit's FPR over population benign captures is 0.000571, 9 captures in 8 site groups. The range is 0.00039 to 0.00183. So the threshold flags fewer benign pages than its target on this week, and lies inside the tolerance. At the shipped 1e-2 threshold the FPR is 0.01079. `u5-event`'s shipped 1e-3 threshold gives 0.00108, and `stage1-at-load`'s 0.00032.
+3. **Credential phish: holds.** 102 `credential` captures in 56 kit groups. At `test2` FPR 1e-3 the refit minus `stage1-at-load` is +0.382 [+0.256, +0.547], above zero. The refit minus `u5-event` is +0.098 [+0.012, +0.209]. Its lower end is above -0.10, so it is verified, and here it is also above zero.
+
+| Phish set | Model | TPR at `test2` FPR 1e-3 | TPR at `test2` FPR 1e-2 | TPR at shipped 1e-3 and 1e-2 |
+| --- | --- | --- | --- | --- |
+| `credential`, 102 in 56 kit groups | `stage1-at-load` | 0.461 [0.292, 0.588] | 0.775 [0.698, 0.853] | 0.422, 0.775 |
+| | `u5-event` | 0.745 [0.594, 0.861] | 0.961 [0.886, 1.000] | 0.775, 0.961 |
+| | refit | 0.843 [0.731, 0.915] | 0.941 [0.868, 0.990] | 0.804, 0.961 |
+| `credential` or `unsure`, 266 | `u5-event`, refit | 0.711, 0.789 | 0.925, 0.921 | |
+| Feed labels, 3,076 in 707 kit groups | `stage1-at-load`, `u5-event`, refit | 0.181, 0.569, 0.656 | 0.388, 0.807, 0.814 | |
+
+- At 1e-2 on `credential` the refit minus `u5-event` is -0.020 [-0.069, +0.029], and the refit minus `stage1-at-load` +0.167 [+0.074, +0.242]. On all feed phish at 1e-3 the refit minus `u5-event` is +0.087 [+0.014, +0.208].
+- On `test`, with the refit's threshold set there, the refit caught 0.755 of `credential` captures and flagged 7 of 10,015 not-found pages. On `test2`, where no number was fitted, it catches 0.843 and flags 3 of 8,701.
+
+**What ships.** No condition of "What ships now" holds, so the extension keeps the refit, as `scripts/export_extension.py` exports it by default. Nothing was reverted.
+
+**Slices** (diagnostics, at `test2` FPR 1e-3).
+
+- `credential` captures from kits with no `train`, `val`, or `test` phish (`unseen_kit`, 48): refit 0.833, `u5-event` 0.708, `stage1-at-load` 0.375.
+- `credential` captures with no credential field at the decision points (14): refit 0.571, `u5-event` 0.357, `stage1-at-load` 0.357.
+- `credential` by feed: OpenPhish 92 (refit 0.859), CERT Polska 4, phishunt 6. All feed phish of CERT Polska (1,551): refit 0.618, `u5-event` 0.493, `stage1-at-load` 0.008.
+- Other benign pages that the population filter drops (2,467): at the shipped 1e-3 thresholds the refit flags 1, `u5-event` 373, and `stage1-at-load` 122. At the shipped 1e-2 thresholds, 18, 1,005, and 909.
+- Population benign pages under 11,000 bytes of HTML (790): at the shipped 1e-3 thresholds the refit flags 1, and `u5-event` 8.
+
+**Flagged benign pages (step 9).** The three models flag 33 distinct population benign captures at `test2` FPR 1e-3. Step 9's command drew them into one blind sheet, and one Codex labeller (`gpt-6.2-sol` at `xhigh`, the same brief) labelled it. 23 are `not`, 8 `unsure`, 2 `credential`, and none `scam`. The two `credential` cards are a generic "Secure Login" form and a sparse Korean login form. With host names hidden, a real site's own login page reads the same, and both came from Tranco's homepage lists, so they are likely real login pages (inferred). The 8 `unsure` cards are login steps of real services (IONOS, HDrezka, Berner Zeitung, WeEngine), a payment screen, a wallet download page, a blank redirect, and a Cloudflare check. The `not` cards include a casino page. The report lists the flagged pages without saying which model flagged each, and no score was read again to split them. `runs/u6/refit/labels-test2-flagged-cards.tsv` keeps the notes.
+
+**Reads of `test2` scores.**
+
+- Read 1 (2026-12-12 10:53:55 UTC): `scripts/u6_refit.py report --split test2 --allow-test --labels runs/u6/refit/labels-test2.tsv`, which wrote `report-test2.json` and `report-test2.md`. Every number in this run reads that report. `score`, at 10:50 UTC, wrote the scores and printed none.
+- Step 9's draw read the report's list of the 33 flagged benign task ids.
+- No other script read `scores-test2.parquet`. The scheduled run for "The refit with StaticView counts" reads `test2` next, at 22:00 UTC.
+
+**Limits.**
+
+- One model family labelled every card, as in U5. The brief added two lines of this plan to the sheet's labels (above).
+- `test2` ended 9.4 hours early, at the crawler's disk floor, so the week is 6 days and 14.6 hours long.
+- Check 1 covers the crawler's generated not-found pages only. Real broken links differ in host, path, and redirects, and no sample of them is scored, as the check states.
+- Check 2's range is a tolerance from a simulation that assumes no drift. On this week the shipped threshold flags 0.57 times its target, so the extension warns less often than the 1e-3 target allows. Check 3 at a fixed FPR then measures more recall than ships. At the shipped threshold the refit catches 0.804 of `credential` captures.
+- 92 of the 102 `credential` captures came from OpenPhish. CERT Polska, the largest feed, gave 4, so the gate says little about credential kits that target Polish brands.
+- These are replay numbers on the crawler's records. The extension's live timeline can differ (Result, Limits), and without a hardware WebGPU adapter it scores without `brand_p` and `brand_p_signin`.
 
 ### Signals the refit never sees (checked on val and `test`, 2026-12-08)
 
@@ -1216,4 +1274,5 @@ Five findings were declined or met another way.
 - **Whether a later capture protocol takes a snapshot at `load` (U6).** On a page without a credential field, the extension's first point is `loaded`, 3 s after `load`, because the crawler took its first snapshot there. A page that needs no typed secret, such as a drainer, gets no verdict before then. An earlier point needs a `load` snapshot in a new capture protocol, a capture week, and a refit whose threshold counts both points. How often a user acts on such a page within those 3 s is unknown.
 - **Whether the extension keeps the brand block (U6).** The matcher names the wrong brand on most pages, and the block, verifier included, adds no measurable pAUC to `event` on capture val ("Brand matcher and verifier, re-checked"). The verifier costs 165 MB of model, 59 MB of `@mediapipe/tasks-decision`, a hardware WebGPU adapter, and 256 ms median per decision point. Dropping the block needs a refit without the six brand columns, a fresh threshold, and a held-out week. It cannot change the models that U6's `test2` run and C6's `test` run score.
 - **Whether `event` gains a text and host model fitted on captures, and whether EmbeddingGemma stays for it (U6).** On val a model on words and host characters adds +0.0455 pAUC with no new download, and EmbeddingGemma vectors add +0.0291 beside it ("Other uses of EmbeddingGemma"). Both are fitted on one week of captures and flag two to three times more PhreshPhish benign pages than capture benign pages. I recommend a unit that builds the model without EmbeddingGemma first and freezes it before a held-out week, with the vector model as a second arm of the same week. EmbeddingGemma then stays only if that arm's gain holds there.
+- **How long the U4 droplet stays up (U6).** Its crawler stopped claiming tasks at 2026-12-11 23:17:09 UTC, when free disk fell below its 2 GB floor, and it still runs idle. Nothing scheduled needs it after `test2`. The operator can stop it, or free its disk for a later capture unit on protocol version 1. A new held-out week there would need its own frozen protocol.
 - **Gambling is postponed (2026-11-25).** The three research threads of 2026-11-24 hold its leads. None of them found a dataset that separates scam or illegal gambling sites from licensed operators.
