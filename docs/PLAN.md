@@ -564,7 +564,8 @@ No step above read a `test2` capture.
 
 - Read 1 (2026-12-12 10:53:55 UTC): `scripts/u6_refit.py report --split test2 --allow-test --labels runs/u6/refit/labels-test2.tsv`, which wrote `report-test2.json` and `report-test2.md`. Every number in this run reads that report. `score`, at 10:50 UTC, wrote the scores and printed none.
 - Step 9's draw read the report's list of the 33 flagged benign task ids.
-- No other script read `scores-test2.parquet`. The scheduled run for "The refit with StaticView counts" reads `test2` next, at 22:00 UTC.
+- Read 2 (2026-12-12 11:24:33 UTC): `scripts/u6_counts.py report --split test2 --allow-test --labels runs/u6/refit/labels-test2.tsv`. The scheduled run for "The refit with StaticView counts" ran it. It joined the refit's `scores-test2.parquet` to `runs/u6/counts/scores-test2.parquet`, wrote `runs/u6/counts/report-test2.json` and `report-test2.md`, and printed the markdown. That section's verdict reads this report. `score` ran from 11:21 to 11:24 UTC, wrote the counts scores, and printed none.
+- No other script read either `scores-test2.parquet`.
 
 **Limits.**
 
@@ -634,6 +635,26 @@ On `test` the StaticView counts caught 10 more `scam` pages than the refit and o
 2. Run `uv run python scripts/u6_counts.py score --split test2 --allow-test`.
 3. Run `uv run python scripts/u6_counts.py report --split test2 --allow-test --labels runs/u6/refit/labels-test2.tsv`. Each step runs once and refuses to overwrite its output. `score` and `report` refuse before U6's report exists, so U6's gate reads `test2` first and does not change. `report` also refuses without the labels.
 4. Write the verdict here from `gate` in the JSON.
+
+**Verdict on `test2` (2026-12-12): not verified, so the refit stays.** `gate.verified` in `runs/u6/counts/report-test2.json` is false. Check 1 fails, and checks 2 and 3 hold. The scheduled run started at 11:20 UTC. `runs/u6/refit/report-test2.json` and `labels-test2.tsv` existed, and no other job ran. Both `sha256sum -c runs/u6/refit/inputs.sha256` and `sha256sum -c runs/c6/u6-code.sha256` printed OK on every line. `score` ran from 11:21 to 11:24 UTC, and `report` ran once at 11:24:33 UTC (read 2 in U6's list of `test2` reads). As in U6's run, 15,750 population benign captures in 7,171 site groups set each `test2` threshold.
+
+1. **Scam pages: fails.** 405 `scam` captures in 92 kit groups. At `test2` FPR 1e-3, `counts` catches 0.5630 (228) and `refit` catches 0.5951 (241). `counts` minus `refit` is -0.0321 [-0.1219, +0.0722]. The lower end is not above zero.
+2. **Credential pages: holds.** 102 `credential` captures in 56 kit groups, which meets the minimum of 30. At `test2` FPR 1e-3, `counts` catches 0.8235 and `refit` catches 0.8431. `counts` minus `refit` is -0.0196 [-0.0896, +0.0542], so the lower end is above -0.10. `counts` minus `stage1-at-load` is +0.3627 [+0.2396, +0.5143], so the lower end is above zero.
+3. **The shipped threshold: holds.** At its shipped 1e-3 threshold of 1.6638, `counts` flags 4 of 8,701 benign `notfound` captures (0.00046), under the 0.5% limit. The refit flags 3. The FPR of `counts` over population benign captures is 0.0010794 (17 captures in 16 site groups), under the 0.00183 limit. The refit's is 0.000571.
+
+| Phish set at `test2` FPR 1e-3 | Captures (kit groups) | `refit` | `counts` | `counts` minus `refit` |
+| --- | --- | --- | --- | --- |
+| `scam` | 405 (92) | 0.595 | 0.563 | -0.032 [-0.122, +0.072] |
+| `credential` | 102 (56) | 0.843 | 0.824 | -0.020 [-0.090, +0.054] |
+| `not` | 129 (59) | 0.535 | 0.543 | +0.008 [-0.041, +0.081] |
+| All feed phish | 3,076 (707) | 0.656 | 0.612 | -0.045 [-0.113, +0.047] |
+
+- On `test`, `counts` gained +0.033 on scam pages. On `test2`, where no number was fitted, it loses 0.032. The scam gain did not carry over to a new week.
+- At `test2` FPR 1e-2, `counts` leads: scam +0.042 [+0.007, +0.084], all feed phish +0.027 [+0.010, +0.048], and credential +0.020 [-0.023, +0.060]. The extension warns at 1e-3, and the gate stays as frozen.
+- At 1e-3, `counts` loses the most on small pages and on CERT Polska pages. On feed phish under 11,000 bytes of HTML (576 captures), it catches 0.526 and the refit 0.773. On CERT Polska's 1,551 captures, it catches 0.516 and the refit 0.618. This matches the limit below: `counts` reads `html_length`.
+- At the shipped thresholds, `counts` catches more pages (scam 0.590 against 0.553, credential 0.843 against 0.804). But its threshold flags about twice as many benign pages on this week (FPR 0.00108 against 0.00057), so this is not a like-for-like gain.
+
+Nothing changes in the extension. `scripts/export_extension.py` still exports the refit by default.
 
 **What ships.** If all three checks hold, the extension moves to `counts`, unless U6's own verdict sends it back to U5's model. Two changes come before that release. `scripts/export_extension.py` must export `runs/u6/counts/models.pkl` with its columns. `extension/src/scorer.js` must pass the StaticView counts to the trees. `view.js` already computes them for stage 1. Then a parity run as in U6, on the same 100 val captures. If any check fails, the refit stays.
 
