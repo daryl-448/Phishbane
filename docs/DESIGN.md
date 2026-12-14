@@ -142,13 +142,15 @@ A stub event is `stub_call`: the stub answered one wallet call. Has `url`, `top`
 
 Crawler events are `goto`, `response`, `nav`, `settled`, `mouse`, `click`, `type`, `snapshot`, and `end`. Version 2 adds `download` (`url`, `filename`, and `extension` of a download the page started, which the crawler refused) and `wallet_click` (`step` is `connect`, `wallet`, or `claim`, with the button's `text` and `frame`).
 
-## Crypto scams (partly built)
+## Crypto scams (measured on captures, not in the extension)
 
-This section extends the design to crypto scams. C1's crypto rule and benchmark slices are built, C2 built the label columns below and the import of two public crypto scam datasets, C3 picked a stage-1 model on a crypto val set, and C4 built the capture code of protocol version 2. [PLAN.md](PLAN.md) orders the work as units C1 to C6, and [related-work-crypto.md](related-work-crypto.md) lists the research and datasets behind it. Online gambling is postponed.
+This section extends the design to crypto scams. C1's crypto rule and benchmark slices are built, C2 built the label columns below and the import of two public crypto scam datasets, C3 picked a stage-1 model on a crypto val set, C4 built the capture code of protocol version 2, C5 captured a crypto week with it, and C6 scored an event-driven model on a held-out week of those captures. The extension does not ship any of the crypto models. [PLAN.md](PLAN.md) orders the work as units C1 to C6, and [related-work-crypto.md](related-work-crypto.md) lists the research and datasets behind it. Online gambling is postponed.
 
 ### Second research question
 
 For crypto scams, how many more scam pages does the event-driven extension catch than static detection, before the user's first sensitive action, at the same total false-warning rate? The false-warning rate on legitimate crypto services is reported on its own.
+
+**Answer (C6, 2026-12-14).** On a held-out capture week, at a total false-warning rate of 1e-3, the event-driven model flags 0.405 of the hand-labelled crypto scam captures before the first sensitive action. The static pick of C3 flags 0.065, and the shipped stage 1 flags 0.039. The gain over the static pick is +0.340, with a 95% interval of +0.167 to +0.480. At that threshold the event-driven model warns on 0.26% of legitimate crypto list pages, as stage 1 does, and the static pick on 0.49%. One Google Sites kit is about half of the labelled scam captures. Without it the gain is +0.263 [+0.143, +0.370], and on kits that training never saw it is +0.256 [+0.122, +0.362]. No scam capture in the gate's population reached a signing request, so the answer covers warnings at load and around the wallet connect, and not a warning between a connect and a drain. [PLAN.md](PLAN.md), C6, "Run on `test`", holds the numbers and the limits.
 
 The first research question stays as written. U5 answers it, and nothing in this section changes U5.
 
