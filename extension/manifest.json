@@ -1,15 +1,17 @@
 {
   "manifest_version": 3,
-  "name": "anti-phish (research build)",
-  "version": "0.2.0",
-  "description": "Scores each page with a two-tier on-device phishing and scam detector. Nothing leaves the browser.",
+  "name": "Phishbane",
+  "version": "0.3.0",
+  "description": "Checks websites for phishing and scams on your device and warns you about suspicious pages.",
   "minimum_chrome_version": "124",
-  "permissions": ["webNavigation", "webRequest", "offscreen"],
-  "host_permissions": ["<all_urls>"],
+  "permissions": ["webNavigation", "webRequest", "offscreen", "storage"],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "incognito": "not_allowed",
+  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },
   "background": { "service_worker": "background.js", "type": "module" },
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
+      "matches": ["http://*/*", "https://*/*"],
       "js": ["content/collect.js"],
       "run_at": "document_start",
       "all_frames": true,
@@ -17,8 +19,8 @@
       "world": "ISOLATED"
     },
     {
-      "matches": ["<all_urls>"],
-      "js": ["content/instrument.js"],
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content/counts.js"],
       "run_at": "document_start",
       "all_frames": true,
       "match_about_blank": true,
@@ -26,7 +28,11 @@
     }
   ],
   "content_security_policy": {
-    "extension_pages": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; object-src 'none'"
+    "extension_pages": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
   },
-  "action": { "default_title": "anti-phish" }
+  "action": {
+    "default_title": "Phishbane",
+    "default_popup": "popup.html",
+    "default_icon": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" }
+  }
 }

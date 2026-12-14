@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Phishbane</title>
+  <link rel="stylesheet" href="ui.css">
+  <script type="module" src="popup.js"></script>
+</head>
+<body class="popup">
+  <header><img src="icons/48.png" width="30" height="30" alt="">Phishbane</header>
+  <main>
+    <label class="row">
+      <strong id="status">Protection</strong>
+      <input id="enabled" type="checkbox" role="switch" aria-label="Phishing protection" disabled>
+    </label>
+    <div id="site" hidden>
+      <bdi id="origin" dir="ltr"></bdi>
+      <button id="allow" class="secondary">Allow this site</button>
+    </div>
+    <section>
+      <h2>Allowed sites</h2>
+      <p id="empty">No sites allowed</p>
+      <ul></ul>
+    </section>
+    <p id="error" role="alert"></p>
+  </main>
+  <footer>
+    <a href="PRIVACY.txt" target="_blank" rel="noopener">Privacy</a>
+    <a href="THIRD_PARTY_NOTICES.txt" target="_blank" rel="noopener">Licences</a>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Phishing warning | Phishbane</title>
+  <link rel="stylesheet" href="ui.css">
+  <script type="module" src="warning.js"></script>
+</head>
+<body class="warning">
+  <main>
+    <header><img src="icons/48.png" alt="" width="32" height="32">Phishbane</header>
+    <h1>This site may be phishing</h1>
+    <div id="details" hidden>
+      <bdi id="origin" dir="ltr"></bdi>
+      <p>This page looks like it may try to steal your password, payment details or verification codes.</p>
+      <p>Continuing turns off future warnings for this exact site. You can remove it from Allowed sites in Phishbane.</p>
+    </div>
+    <p role="status" id="status"></p>
+    <div class="actions">
+      <button id="leave" autofocus>Leave site</button>
+      <button id="continue" class="secondary" hidden>Continue anyway</button>
+    </div>
+  </main>
+</body>
+</html>

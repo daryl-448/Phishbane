@@ -75,7 +75,7 @@ def main(argv: list[str] | None = None) -> None:
             sw.evaluate("1")
 
             for t in picked["task_id"].to_list():
-                sw.evaluate("self.__antiphishLog.length = 0")
+                sw.evaluate("self.__antiphishLog = []")
                 page = ctx.new_page()
                 try:
                     page.goto(f"{base}/{t}.html", wait_until="commit", timeout=20_000)

@@ -1,7 +1,7 @@
 // A tab's timeline in the shape of a U5 capture record, built from what the extension sees live, so that
 // events.js reads it as it reads the crawler's records:
 // - `task.url`: the URL the visit started at, before server redirects; a client redirect keeps the visit going.
-// - `events`: instrument.js's page events, and a crawler-style `nav` event for each main-frame commit and
+// - `events`: content script events, and a crawler-style `nav` event for each main-frame commit and
 //   same-document navigation, in arrival order.
 // - `requests`: {t, url, method, type} per webRequest, at most MAX_REQUESTS, with Chrome's resource types mapped to
 //   Playwright's, which the crawler recorded.
@@ -41,7 +41,10 @@ export class Visit {
   }
 
   sawFetches(urls) {
-    for (const u of urls) this.fetches.set(u, (this.fetches.get(u) || 0) + 1);
+    for (const u of urls) {
+      if (this.fetches.size >= MAX_REQUESTS) break;
+      this.fetches.set(u, (this.fetches.get(u) || 0) + 1);
+    }
     // Relabel the earliest xhr requests to each URL, one per fetch response.
     for (const q of this.record.requests) {
       const n = q.type === 'xhr' && this.fetches.get(q.url);

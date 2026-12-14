@@ -4,7 +4,7 @@
 # but the code, the target, and the service.
 set -euo pipefail
 
-CODE=/opt/anti-phish/capture
+CODE=/opt/phishbane/capture
 TARGET=${1:-}
 if [[ ! $TARGET =~ ^[A-Za-z0-9_-]+$ || ! -f $CODE/deploy/$TARGET.env ]]; then
 	echo "usage: setup.sh <target>, with a target file in $CODE/deploy" >&2
@@ -17,7 +17,7 @@ DATA=$LIVECAPTURE_DATA
 [[ $DATA == /srv/capture || $DATA == /srv/capture/* ]] || { echo "setup.sh: $DATA is not under /srv/capture" >&2; exit 1; }
 HOME_DIR=/var/lib/livecapture
 # The virtual environment and the browser belong to root, so a browser escape running as capture cannot change them.
-ENVS=(UV_PROJECT_ENVIRONMENT=/opt/anti-phish/venv UV_PYTHON_DOWNLOADS=never PLAYWRIGHT_BROWSERS_PATH=/opt/anti-phish/ms-playwright)
+ENVS=(UV_PROJECT_ENVIRONMENT=/opt/phishbane/venv UV_PYTHON_DOWNLOADS=never PLAYWRIGHT_BROWSERS_PATH=/opt/phishbane/ms-playwright)
 
 # 2 GB of swap, because one Chromium page can need more than the 1 GB of RAM.
 if ! swapon --show=NAME --noheadings | grep -qx /swapfile; then
@@ -56,8 +56,8 @@ if ! dpkg -s libatomic1 >/dev/null 2>&1; then
 fi
 
 env "${ENVS[@]}" /usr/local/bin/uv sync --frozen --no-dev --project "$CODE"
-env "${ENVS[@]}" DEBIAN_FRONTEND=noninteractive /opt/anti-phish/venv/bin/playwright install-deps chromium
-env "${ENVS[@]}" /opt/anti-phish/venv/bin/playwright install --no-shell chromium
+env "${ENVS[@]}" DEBIAN_FRONTEND=noninteractive /opt/phishbane/venv/bin/playwright install-deps chromium
+env "${ENVS[@]}" /opt/phishbane/venv/bin/playwright install --no-shell chromium
 # Earlier deploys kept these in the capture user's home.
 rm -rf "$HOME_DIR/venv" "$HOME_DIR/ms-playwright" "$HOME_DIR/uv-cache"
 
@@ -67,7 +67,7 @@ cat >/etc/apparmor.d/livecapture-chrome <<PROFILE
 abi <abi/4.0>,
 include <tunables/global>
 
-profile livecapture-chrome /opt/anti-phish/ms-playwright/chromium-*/chrome-linux*/chrome flags=(unconfined) {
+profile livecapture-chrome /opt/phishbane/ms-playwright/chromium-*/chrome-linux*/chrome flags=(unconfined) {
   userns,
   include if exists <local/livecapture-chrome>
 }

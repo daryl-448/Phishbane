@@ -176,7 +176,7 @@ wheels = [
 ]
 
 [[package]]
-name = "anti-phish"
+name = "phishbane"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [

@@ -1,7 +1,7 @@
 {
-  "name": "anti-phish-extension",
+  "name": "phishbane-extension",
   "private": true,
-  "description": "U9's MV3 extension (docs/PLAN.md, U9). The only dependency is LiteRT-LM Core for the 5%-gated EmbeddingGemma Tier 2 embedder.",
+  "description": "On-device phishing and scam warnings for Chrome.",
   "dependencies": {
     "@litert-lm/core": "0.20.1"
   }

@@ -57,7 +57,7 @@ export class Scorer {
   async _getEmbedder() {
     if (!this._embedderPromise && this._embedderFactory) {
       this._embedderPromise = Promise.resolve().then(() => this._embedderFactory()).catch((err) => {
-        console.warn('anti-phish: tier 2 embedder unavailable, falling back to tier 1', err);
+        console.warn('phishbane: tier 2 embedder unavailable, falling back to tier 1', err);
         this.embedderAvailable = false;
         return null;
       });

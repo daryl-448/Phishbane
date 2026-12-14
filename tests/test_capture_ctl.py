@@ -20,8 +20,8 @@ from livecapture import __main__ as cli
 DEPLOY = Path(__file__).parent.parent / "capture" / "deploy"
 U4 = "root@u4.invalid"
 PY = (
-    "cd /opt/anti-phish/capture && runuser -u capture -- env PLAYWRIGHT_BROWSERS_PATH=/opt/anti-phish/ms-playwright"
-    " /opt/anti-phish/venv/bin/python -m livecapture"
+    "cd /opt/phishbane/capture && runuser -u capture -- env PLAYWRIGHT_BROWSERS_PATH=/opt/phishbane/ms-playwright"
+    " /opt/phishbane/venv/bin/python -m livecapture"
 )
 KEY = "fake-key-0123"
 TEST2_END = datetime.fromisoformat("2026-12-12T08:41:29Z")  # timeline.SPLITS["test2"]
@@ -167,7 +167,7 @@ def test_u4_deploy_refuses_before_its_time_and_runs_after_it(ctl):
     assert out.returncode == 0, out.stderr
     assert ctl.version.exists()
     ssh = [c["argv"] for c in calls if c["cmd"] == "ssh"]
-    assert ssh[-1] == [u4, "bash", "/opt/anti-phish/capture/deploy/setup.sh", "u4"]
+    assert ssh[-1] == [u4, "bash", "/opt/phishbane/capture/deploy/setup.sh", "u4"]
     assert [u4, "test", "-f", "/srv/capture/feeds/tranco/GQ9JK.csv"] in ssh
     # A key that an earlier target left on the host is gone before setup.sh restarts the crawler.
     assert [argv for argv in ssh if "secrets" in " ".join(argv)] == [ssh[-2]] == [[u4, "rm", "-f", "/etc/livecapture/secrets.env"]]
@@ -266,8 +266,8 @@ def test_the_week_deploy_sends_the_key_on_stdin_only(ctl):
     assert not [c["argv"] for c in calls if c["cmd"] == "ssh" and re.search(r"\brm\b", " ".join(c["argv"]))]
     assert not any(KEY in json.dumps([c["argv"], c["env"]]) for c in calls) and KEY not in out.stdout + out.stderr
     ssh = [c["argv"] for c in calls if c["cmd"] == "ssh"]
-    assert ssh[-1] == [week, "bash", "/opt/anti-phish/capture/deploy/setup.sh", "c5-week"] and secret[0] < len(calls) - 1
-    assert [c["argv"][-1] for c in calls if c["cmd"] == "rsync"] == [f"{week}:/opt/anti-phish/capture/"]
+    assert ssh[-1] == [week, "bash", "/opt/phishbane/capture/deploy/setup.sh", "c5-week"] and secret[0] < len(calls) - 1
+    assert [c["argv"][-1] for c in calls if c["cmd"] == "rsync"] == [f"{week}:/opt/phishbane/capture/"]
 
 
 def test_the_week_deploy_keeps_the_key_out_of_a_bash_x_trace(ctl):
@@ -310,7 +310,7 @@ def test_a_deploy_uploads_the_tranco_list_only_to_a_target_that_reads_it(ctl):
     assert out.returncode == 0, out.stderr
     assert [(c["argv"], c["stdin"]) for c in uploads(calls)] == [
         ([u4, "test", "-f", "/srv/capture/feeds/tranco/GQ9JK.csv"], ""),
-        ([u4, "cat >/opt/anti-phish/capture/deploy/tranco-GQ9JK.csv"], "1,a.test\n2,b.test\n"),
+        ([u4, "cat >/opt/phishbane/capture/deploy/tranco-GQ9JK.csv"], "1,a.test\n2,b.test\n"),
     ]
     out, calls = ctl.run("u4", "deploy", now="2026-12-12T08:41:29Z")
     assert out.returncode == 0 and [c["argv"][1:] for c in uploads(calls)] == [["test", "-f", "/srv/capture/feeds/tranco/GQ9JK.csv"]]
@@ -321,10 +321,10 @@ def test_a_deploy_uploads_the_tranco_list_only_to_a_target_that_reads_it(ctl):
     assert out.returncode == 0, out.stderr
     assert [(c["argv"], c["stdin"]) for c in uploads(calls)] == [
         ([week, "test", "-f", "/srv/capture/week/feeds/tranco/GQ9JK.csv"], ""),
-        ([week, "cat >/opt/anti-phish/capture/deploy/tranco-GQ9JK.csv"], "1,a.test\n2,b.test\n"),
+        ([week, "cat >/opt/phishbane/capture/deploy/tranco-GQ9JK.csv"], "1,a.test\n2,b.test\n"),
     ]
     assert [c["stdin"] for c in calls if "CHAIN_PATROL_API" in c["stdin"]] == [f"CHAIN_PATROL_API={KEY}\n"]
-    assert calls[-1]["argv"] == [week, "bash", "/opt/anti-phish/capture/deploy/setup.sh", "c5-week"]
+    assert calls[-1]["argv"] == [week, "bash", "/opt/phishbane/capture/deploy/setup.sh", "c5-week"]
 
 
 @pytest.mark.parametrize("env_file", [None, "OTHER=1\n", "CHAIN_PATROL_API=\n", 'CHAIN_PATROL_API= " \t"\r\n'])

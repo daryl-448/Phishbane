@@ -27,7 +27,7 @@ from antiphish.views import page_url, reg_domain, url_host
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "data" / "brands"
 RAW = OUT / "raw" / "crypto"
-USER_AGENT = "anti-phish-research/0.1"
+USER_AGENT = "phishbane-research/0.1"
 
 DEFILLAMA_URL = "https://api.llama.fi/protocols"
 DEFILLAMA_TOP = 500  # protocols with a url, by largest tvl

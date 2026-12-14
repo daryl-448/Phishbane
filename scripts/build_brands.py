@@ -35,7 +35,7 @@ OUT = ROOT / "data" / "brands"
 RAW = OUT / "raw"
 FEATURES = ROOT / "data" / "features"
 BENCHMARK_PHISH = ROOT / "data" / "raw" / "benchmark" / "phish.txt"
-USER_AGENT = "anti-phish-research/0.1"
+USER_AGENT = "phishbane-research/0.1"
 
 TRANCO_ID = "GQ9JK"  # latest list on 2026-11-20: created 2026-11-19 from daily ranks 2026-10-21..2026-11-19, PLDs
 TRANCO_CREATED = "2026-11-19"

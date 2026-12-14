@@ -25,7 +25,7 @@ source "$DEPLOY/$target.env"
 HOST=$CTL_HOST
 DATA=$LIVECAPTURE_DATA
 ROOT=$(git -C "$DEPLOY" rev-parse --show-toplevel)
-PY="cd /opt/anti-phish/capture && runuser -u capture -- env PLAYWRIGHT_BROWSERS_PATH=/opt/anti-phish/ms-playwright /opt/anti-phish/venv/bin/python -m livecapture"
+PY="cd /opt/phishbane/capture && runuser -u capture -- env PLAYWRIGHT_BROWSERS_PATH=/opt/phishbane/ms-playwright /opt/phishbane/venv/bin/python -m livecapture"
 TRANCO="$ROOT/data/brands/raw/tranco-5eb0b33de1e2.gz" # list GQ9JK, as scripts/build_brands.py fetched it
 
 # once starts a second Chromium next to the crawler, which a 1 GB droplet may not hold.
@@ -55,13 +55,13 @@ deploy)
 	version=$(git -C "$ROOT" rev-parse HEAD)
 	[ -z "$(git -C "$ROOT" status --porcelain -- capture)" ] || version="$version-dirty"
 	echo "$version" >"$ROOT/capture/VERSION"
-	ssh "$HOST" install -d /opt/anti-phish/capture
+	ssh "$HOST" install -d /opt/phishbane/capture
 	rsync -a --delete --exclude .venv --exclude __pycache__ --exclude .pytest_cache \
-		"$ROOT/capture/" "$HOST:/opt/anti-phish/capture/"
+		"$ROOT/capture/" "$HOST:/opt/phishbane/capture/"
 	benign=
 	[[ $LIVECAPTURE_ARGS =~ --benign[=[:space:]]+([^[:space:]]*) ]] && benign=${BASH_REMATCH[1]}
 	if [[ ,$benign, == *,tranco,* ]] && ! ssh "$HOST" test -f "$DATA/feeds/tranco/GQ9JK.csv"; then
-		gzip -dc "$TRANCO" | ssh "$HOST" 'cat >/opt/anti-phish/capture/deploy/tranco-GQ9JK.csv'
+		gzip -dc "$TRANCO" | ssh "$HOST" 'cat >/opt/phishbane/capture/deploy/tranco-GQ9JK.csv'
 	fi
 	if [ -n "$key" ]; then
 		# printf is a builtin and the key goes through ssh's stdin, so it is on no command line here or on the droplet.
@@ -70,7 +70,7 @@ deploy)
 	else
 		ssh "$HOST" rm -f /etc/livecapture/secrets.env
 	fi
-	ssh "$HOST" bash /opt/anti-phish/capture/deploy/setup.sh "$target"
+	ssh "$HOST" bash /opt/phishbane/capture/deploy/setup.sh "$target"
 	;;
 status) ssh "$HOST" "$PY status --data $DATA" ;;
 logs)

@@ -1,0 +1,8 @@
+node_modules/
+vendor/
+dist/
+model/*
+!model/manifest.json
+content/instrument.js
+__pycache__/
+.env

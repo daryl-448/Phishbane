@@ -1,0 +1,55 @@
+Phishbane privacy policy
+Effective 14 December 2026
+
+Phishbane checks websites for phishing and scams on your device. It has
+no account, analytics, advertising, remote reputation service or reporting
+endpoint. The extension does not send browsing data to us, Google, feed
+providers, model publishers or other third parties. We do not sell or
+share this data, use it for advertising or train models on your activity.
+
+What the extension processes
+
+On HTTP and HTTPS pages where Chrome permits access, the extension
+processes addresses (including query strings and fragments), redirects,
+page titles, text and HTML snapshots. These may contain personal,
+financial or authentication information that a site includes in its
+markup. It checks form structure, field types, visibility, focus on
+credential fields, submissions, page changes and timing, including signals
+from embedded frames. It does not record keystrokes or read live password
+field values. It counts calls to certain browser APIs, not their arguments
+or results. For example, it counts cookie and clipboard API use without
+reading cookie or clipboard contents through those hooks.
+
+Chrome supplies request URLs, methods, types and timing to distinguish
+first-party and third-party traffic. The extension does not request bodies
+or headers, block requests or change their contents. The detector runs
+locally using bundled models. Page scripts can observe or influence the
+API-count signals and whether counting is active. Pages do not receive
+your list of allowed sites or your risk scores.
+
+Storage and controls
+
+* Visit signals are kept in memory for the current visit, which can
+  include redirects. They are discarded on replacement, tab closure,
+  pause or worker shutdown. Snapshots are processed for scoring and are
+  not saved to a browsing log. A check already in progress may finish
+  after you pause, but its result is ignored.
+* A warning keeps its return address in Chrome's in-memory extension
+  session storage for that tab. The extension clears it on continuing,
+  leaving the warning or closing the tab. Session storage also expires
+  when Chrome restarts. The warning address itself uses a random token.
+* Continue anyway and Allow this site save the exact site (scheme,
+  hostname and port, not the page path) in local extension storage.
+  This applies to all paths on that site, not sibling sites. Remove an
+  entry under Allowed sites in the toolbar popup to restore checks.
+* The protection switch is stored locally until changed. Paused or
+  allowed pages are not scored. Chrome still loads the content scripts
+  and supplies navigation events so the extension can apply your settings.
+  Disable the extension in Chrome to stop its scripts entirely.
+* The extension does not use Chrome sync. Uninstalling removes its local
+  settings. Incognito use is disabled.
+
+Your browser and the websites you visit operate independently. Navigating
+back to a site makes a normal browser request and Chrome may keep its own
+history. For privacy questions use the developer contact on the Chrome
+Web Store listing. Please do not include sensitive URLs or credentials.

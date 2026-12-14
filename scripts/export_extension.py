@@ -12,7 +12,6 @@
 - event_tier1.json: Tier 1 HistGradientBoostingClassifier node arrays, columns, gate_threshold, and thresholds.
 - event_tier2.json: Tier 2 HistGradientBoostingClassifier node arrays, columns, and cascade thresholds.
 - suffixes.json: tldextract's bundled public suffix list for extension/src/domains.js.
-- ../content/instrument.js: capture/instrument.js at INSTRUMENT_COMMIT (protocol version 1).
 - embedder.litertlm: hard link to (or copy of) EmbeddingGemma 2 Text 270M.
 - ../vendor/litertlm/: MV3-CSP-safe ESM copy of @litert-lm/core/dist + @litertjs/utils/dist/index.js (no importmap).
 - manifest.json: SHA-256 of every exported file and its inputs.
@@ -39,7 +38,6 @@ from tldextract.suffix_list import extract_tlds_from_suffix_list
 from antiphish import stage1, u9
 
 ROOT = Path(__file__).resolve().parent.parent
-INSTRUMENT_COMMIT = "cb54c75"
 
 
 def sha256(path: Path) -> str:
@@ -222,29 +220,6 @@ def export_suffixes(out: Path) -> None:
     (out / "suffixes.json").write_text(json.dumps({"public": public, "private": private}, ensure_ascii=False))
 
 
-def vendor_litertlm(ext_root: Path) -> None:
-    """Copy @litert-lm/core/dist and @litertjs/utils/dist/index.js into extension/vendor/litertlm/ with relative imports."""
-    nm = ext_root / "node_modules"
-    core_dist = nm / "@litert-lm" / "core" / "dist"
-    utils_js = nm / "@litertjs" / "utils" / "dist" / "index.js"
-    if not (core_dist.exists() and utils_js.exists()):
-        raise SystemExit(f"missing @litert-lm/core or @litertjs/utils in {nm}")
-    dst = ext_root / "vendor" / "litertlm"
-    if dst.exists():
-        shutil.rmtree(dst)
-    dst.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(utils_js, dst / "utils.js")
-    for src in core_dist.rglob("*.js"):
-        rel = src.relative_to(core_dist)
-        target = dst / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        txt = src.read_text(encoding="utf-8")
-        if "'@litertjs/utils'" in txt or '"@litertjs/utils"' in txt:
-            prefix = "./" if len(rel.parts) == 1 else "../" * (len(rel.parts) - 1)
-            txt = txt.replace("'@litertjs/utils'", f"'{prefix}utils.js'").replace('"@litertjs/utils"', f'"{prefix}utils.js"')
-        target.write_text(txt, encoding="utf-8")
-
-
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--models", type=Path, default=ROOT / "data" / "models")
@@ -301,12 +276,7 @@ def main(argv: list[str] | None = None) -> None:
         shutil.copyfile(src_model, embedder)
 
     ext_root = args.out.parent
-    vendor_litertlm(ext_root)
-
-    instrument = subprocess.run(
-        ["git", "show", f"{INSTRUMENT_COMMIT}:capture/instrument.js"], cwd=ROOT, check=True, capture_output=True
-    ).stdout
-    (ext_root / "content" / "instrument.js").write_bytes(instrument)
+    subprocess.run([sys.executable, ROOT / "extension/build.py", "--vendor-only", ext_root], check=True)
 
     exported = [
         "stage1.json",
@@ -324,7 +294,6 @@ def main(argv: list[str] | None = None) -> None:
     manifest = {
         "unit": "u9",
         "inputs": {str(p.relative_to(ROOT)): sha256(p) for p in inputs},
-        "instrument": {"commit": INSTRUMENT_COMMIT, "sha256": hashlib.sha256(instrument).hexdigest()},
         "files": {name: sha256(args.out / name) for name in exported if (args.out / name).exists()},
     }
     (args.out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")

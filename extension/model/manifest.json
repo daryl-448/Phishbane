@@ -5,10 +5,6 @@
     "runs/u9/refit/models.pkl": "88d1d52b08e3efbb5e16e941f48ace1fcd7b817b9f98b080fe6ae9fc696551ab",
     "runs/u9/refit/select.json": "40ba0c936e901f9baa29ab81aa6674122eabb4880c60c4959c707122b64a8b80"
   },
-  "instrument": {
-    "commit": "cb54c75",
-    "sha256": "d61dbfa5942e77346ad2515df515a2039ce80bc9d0c81bcf65f195d9edfed503"
-  },
   "files": {
     "stage1.json": "60d84743b140f39b7d015ed82fa06f1ac180d0fec35d0dfb062fd5358ccd2375",
     "stage1.bin": "e481d9bee801cf607fabd958f016fc5feef0fe09a3b5b917d030229205a61877",

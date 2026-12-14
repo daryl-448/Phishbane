@@ -86,7 +86,7 @@ def main(argv: list[str] | None = None) -> None:
             ctx.on("console", lambda m: console.append(m.text[:300]))
             sw = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event("serviceworker")
             sw.on("console", lambda m: console.append("sw: " + m.text[:300]))
-            sw.evaluate("1")
+            sw.evaluate("self.__antiphishLog = []")
             if args.control:
                 sw.evaluate("fetch('https://control.invalid/').catch(() => {})")
             start = time.monotonic()

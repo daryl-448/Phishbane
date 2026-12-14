@@ -3,13 +3,14 @@
 // Runs strictly offline inside the extension (zero Google telemetry, strict connect-src 'self'), invoked only on
 // the ~5% of pages where Tier 1 crosses gateThreshold.
 
-import { Backend, EmbeddingEngine, getOrLoadGlobalLiteRtLm } from '../vendor/litertlm/index.js';
+import { Backend } from '../vendor/litertlm/wasm_binding_types.js';
+import { EmbeddingEngine } from '../vendor/litertlm/embedding_engine.js';
+import { getOrLoadGlobalLiteRtLm } from '../vendor/litertlm/load_litertlm.js';
 import { hostContext, pageContext } from './tier1.js';
 
 export const EMBED_PREFIX = 'task: classification | query: ';
 export const MIN_INPUT_LENGTH = 64;
 export const MAX_INPUT_LENGTH = 1024;
-const CACHE_LIMIT = 4096;
 
 function normalizeL2(v) {
   let ss = 0;
@@ -35,25 +36,17 @@ export class Embedder {
   constructor(engine, backend) {
     this.engine = engine;
     this.backend = backend;
-    this.cache = new Map();
     this._queue = Promise.resolve();
   }
 
   /** Serialize computeEmbedding calls on one EmbeddingEngine instance, halving on token-cap overflow like Python. */
   async embed(text) {
-    const cached = this.cache.get(text);
-    if (cached) return cached;
     const job = this._queue.then(async () => {
-      const again = this.cache.get(text);
-      if (again) return again;
       let cur = text;
       while (true) {
         try {
           const res = await this.engine.computeEmbedding(EMBED_PREFIX + cur, { normalize: true });
-          const vec = normalizeL2(res.embedding);
-          if (this.cache.size >= CACHE_LIMIT) this.cache.clear();
-          this.cache.set(text, vec);
-          return vec;
+          return normalizeL2(res.embedding);
         } catch (err) {
           if (cur.length < 50 || !/exceed|max|length|token/i.test(String(err))) throw err;
           cur = cur.slice(0, Math.floor(cur.length / 2));

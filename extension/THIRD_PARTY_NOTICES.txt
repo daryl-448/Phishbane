@@ -1,0 +1,53 @@
+Phishbane | Licensing and model provenance
+
+The MIT licence in LICENSE covers the original extension code, artwork and
+documentation only. It does not license any model, vocabulary, dataset,
+feed, captured page, third-party library or public suffix data.
+
+EmbeddingGemma 2 Text 270M (Google, LiteRT Community)
+---------------------------------------------------
+model/embedder.litertlm is an unchanged copy, renamed from
+embeddinggemma-2-text-270m.litertlm. SHA-256:
+2d079ee2f6f066b1f368e8d7c819f55214eaef1d0513b312321901f30ab286fb
+
+This specific release is identified as Apache-2.0 by its publisher.
+See licenses/Apache-2.0.txt and the original file and model card:
+https://huggingface.co/litert-community/embeddinggemma-2-text-270m-litert-lm/blob/main/embeddinggemma-2-text-270m.litertlm
+https://huggingface.co/litert-community/embeddinggemma-2-text-270m-litert-lm
+
+Do not assume that other Gemma releases have the same licence.
+Google's separate Gemma Terms of Use: https://ai.google.dev/gemma/terms
+
+LiteRT-LM and LiteRT.js (Google LLC)
+------------------------------------
+@litert-lm/core 0.20.1 and @litertjs/utils 2.6.0, Apache-2.0.
+https://www.npmjs.com/package/@litert-lm/core/v/0.20.1
+https://www.npmjs.com/package/@litertjs/utils/v/2.6.0
+See licenses/Apache-2.0.txt. Original source headers are retained.
+Phishbane selects the embedding modules under vendor/litertlm, renames
+the utility module to utils.js and rewrites its import paths for local
+loading. The packaged JavaScript/Wasm loaders and Wasm binaries in
+node_modules/@litert-lm/core/wasm are unmodified.
+
+Public Suffix List
+------------------
+model/suffixes.json is the editable public and private rule list converted
+to JSON from the 2025-04-07 snapshot bundled with tldextract.
+https://publicsuffix.org/list/public_suffix_list.dat
+This Source Code Form is subject to the terms of the Mozilla Public
+License, v. 2.0. If a copy of the MPL was not distributed with this
+file, You can obtain one at https://mozilla.org/MPL/2.0/.
+See licenses/MPL-2.0.txt.
+
+Phishbane classifiers
+----------------------
+No grant for the trained classifiers or their vocabularies is made here.
+The local candidate contains model parameters, hashed features and a
+vocabulary including word unigrams, word pairs and short host fragments.
+It does not include capture archives or a feed URL blocklist. Tokens may
+still reflect individual sites. The source archive omits these assets.
+
+Research inputs include captures of sites identified through OpenPhish
+(https://openphish.com/terms.html) and ChainPatrol (https://chainpatrol.io/).
+No sponsorship or endorsement is implied. Attribution does not replace
+permission to use data, train models or distribute derived artifacts.

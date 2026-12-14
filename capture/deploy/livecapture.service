@@ -1,17 +1,17 @@
 [Unit]
-Description=anti-phish live capture crawler
+Description=phishbane live capture crawler
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 User=capture
 Group=capture
-WorkingDirectory=/opt/anti-phish/capture
-Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/anti-phish/ms-playwright
+WorkingDirectory=/opt/phishbane/capture
+Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/phishbane/ms-playwright
 EnvironmentFile=/etc/livecapture/run.env
 EnvironmentFile=-/etc/livecapture/secrets.env
 # The unbraced $LIVECAPTURE_ARGS splits at whitespace into separate arguments.
-ExecStart=/opt/anti-phish/venv/bin/python -m livecapture run --data ${LIVECAPTURE_DATA} $LIVECAPTURE_ARGS
+ExecStart=/opt/phishbane/venv/bin/python -m livecapture run --data ${LIVECAPTURE_DATA} $LIVECAPTURE_ARGS
 Restart=always
 RestartSec=30
 TimeoutStopSec=120

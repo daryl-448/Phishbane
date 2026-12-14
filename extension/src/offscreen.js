@@ -9,7 +9,7 @@ async function hasHardwareWebGpu() {
     const adapter = await navigator.gpu?.requestAdapter();
     return Boolean(adapter && !adapter.info?.isFallbackAdapter);
   } catch (err) {
-    console.warn('anti-phish: WebGPU check failed', err);
+    console.warn('phishbane: WebGPU check failed', err);
     return false;
   }
 }

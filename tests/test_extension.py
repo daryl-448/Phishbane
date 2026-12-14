@@ -120,10 +120,10 @@ def test_trees_are_sklearns(ext_page):
     assert np.allclose(got, model.decision_function(x), rtol=0, atol=1e-12)
 
 
-def test_extension_scores_a_page_and_sends_nothing_off_the_machine(capture_server, playwright_session):
+def test_extension_scores_a_page_and_sends_nothing_off_the_machine(capture_server, playwright_session, unpacked_extension):
     """Loads the unpacked extension, opens the login fixture, and checks the `loaded` and `focus` points. Every
     request that leaves for a host other than the fixture server is aborted and recorded."""
-    ext = MODEL.parent
+    ext = unpacked_extension
     foreign = []
     with tempfile.TemporaryDirectory() as profile:
         ctx = playwright_session.chromium.launch_persistent_context(profile, channel="chromium", headless=True,
@@ -131,13 +131,19 @@ def test_extension_scores_a_page_and_sends_nothing_off_the_machine(capture_serve
         ctx.route("**/*", lambda route: route.continue_() if urlsplit(route.request.url).hostname == "127.0.0.1"
                   else (foreign.append(route.request.url), route.abort()))
         sw = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event("serviceworker")
-        sw.evaluate("self.__antiphishLog.length = 0")
+        # A real interstitial unloads this fixture before focus. Keep the real scorer,
+        # changing only its decision threshold for this measurement.
+        sw.evaluate("""() => {
+          self.__antiphishLog = [];
+          const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+          chrome.runtime.sendMessage = async msg => ({...await send(msg), threshold: Infinity});
+        }""")
         page = ctx.new_page()
         page.goto(f"{capture_server.url}/login.html")
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline and not sw.evaluate("self.__antiphishLog.some(l => l.point === 'loaded')"):
             time.sleep(0.2)
-        page.focus("#password")  # the warning covers the page once it is flagged
+        page.focus("#password")
         time.sleep(1)
         log = sw.evaluate("self.__antiphishLog.map(l => ({point: l.point, risk: l.risk, docs: l.out.events.ev_docs,"
                           " cred: l.out.events.ev_cred_password, title: l.out.view.title}))")

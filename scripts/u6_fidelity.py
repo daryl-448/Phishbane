@@ -3,7 +3,7 @@
     uv run python scripts/u6_fidelity.py [--pages tests/fixtures/capture] [--out runs/u6/fidelity.json]
 
 The parity check (scripts/u6_parity.py) shows that the extension's code computes U5's features from a crawler record.
-This check asks whether the extension's own live record, built from webRequest, webNavigation, and instrument.js
+This check asks whether the extension's own live record, built from webRequest, webNavigation, and content script
 events (extension/src/live.js), gives the same features as the crawler's record of the same page. It runs the
 crawler of U4's deploy (INSTRUMENT_COMMIT, extracted from git into a temporary folder) on each fixture page, and the
 extension in a fresh Chromium profile on the same page, and compares the event features and the stage-1 score at the
@@ -30,7 +30,8 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from antiphish import timeline  # noqa: E402
-from export_extension import INSTRUMENT_COMMIT  # noqa: E402
+
+INSTRUMENT_COMMIT = "cb54c75"  # Historical crawler, not the shipping content scripts.
 
 TIMING = {"ev_ms_dom_ready", "ev_ms_load"}
 # Fixture pages that hang or need the crawler's wallet stub (protocol version 2) are left out.
@@ -68,7 +69,7 @@ def crawler_points(crawl, new_task, browser, url: str) -> dict:
 
 
 def extension_loaded(ctx, sw, url: str, wait_s: float = 25.0) -> dict | None:
-    sw.evaluate("self.__antiphishLog.length = 0")
+    sw.evaluate("self.__antiphishLog = []")
     page = ctx.new_page()
     page.goto(url, wait_until="commit", timeout=30_000)
     deadline = time.monotonic() + wait_s

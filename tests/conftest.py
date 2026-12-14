@@ -1,4 +1,5 @@
 import functools
+import os
 import threading
 from dataclasses import dataclass, field
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -58,6 +59,12 @@ def browser():
 
 
 EXTENSION = Path(__file__).resolve().parent.parent / "extension"
+
+
+@pytest.fixture
+def unpacked_extension():
+    """Also run the live Chrome checks against a cleanly extracted release candidate."""
+    return Path(os.environ.get("PHISHBANE_UNPACKED", EXTENSION)).resolve()
 
 
 @pytest.fixture(scope="session")
