@@ -1,8 +1,9 @@
 {
+  "unit": "u9",
   "inputs": {
     "data/models/url_html.pkl": "ddba70435d6acbf8e69cb68feb66172e697af3b398b902dd89693b8994ba5f3c",
-    "runs/u6/refit/models.pkl": "bc7e7084fd755f699ebe67512d460a5bd9d8ecdd4e00e60f82c8dd687ad95057",
-    "runs/u6/refit/select.json": "a8c27648c9e6e3751b743b34a1566c1427411f20944c50da31dd09af5922de80"
+    "runs/u9/refit/models.pkl": "88d1d52b08e3efbb5e16e941f48ace1fcd7b817b9f98b080fe6ae9fc696551ab",
+    "runs/u9/refit/select.json": "40ba0c936e901f9baa29ab81aa6674122eabb4880c60c4959c707122b64a8b80"
   },
   "instrument": {
     "commit": "cb54c75",
@@ -11,10 +12,13 @@
   "files": {
     "stage1.json": "60d84743b140f39b7d015ed82fa06f1ac180d0fec35d0dfb062fd5358ccd2375",
     "stage1.bin": "e481d9bee801cf607fabd958f016fc5feef0fe09a3b5b917d030229205a61877",
-    "event.json": "7edb8a752ecc0599517c6d49e066d3ad027d79a424da5317f0cfa8149896080a",
+    "tier1.json": "05e16a65db93a5367a4eec219a75dde06c58983647612fa5062547ab410ad834",
+    "tier1.bin": "29cc6b72640e2765a636f6ec613315c896f6347633a6c4efd26d088a5e1d6c3b",
+    "eg_mlp.json": "8f858f550592048c86dda7d4b78a4b2688814e8e8c1b189be4081e54fa859be0",
+    "eg_mlp.bin": "e0121894dea574728b17355f52ebd2971de0aaa60c00edc66507d7776d58bb39",
+    "event_tier1.json": "f64e9097e73f255f54f9b2d198731429178c9857b7738503b4e65d5f7d9f9725",
+    "event_tier2.json": "6eb53abfea3ae44be7e44542ec11b4fe0874c1f066b8770699e52f68949591c5",
     "suffixes.json": "94f535d1d614f038afb73d1b2381a9928b4d2a1283b23903f572f2d9c170bdd3",
-    "brands.json": "0ff73ed1ad9e2df44cc57bc742c1e001436705fd5a325f3a1da667bd75bb7134",
-    "fold.json": "4770bedeb0e62ba2db169abda3228416a1856d8dae930e0a97f6c59ad9aa37a5",
-    "verifier.litertlm": "2d079ee2f6f066b1f368e8d7c819f55214eaef1d0513b312321901f30ab286fb"
+    "embedder.litertlm": "2d079ee2f6f066b1f368e8d7c819f55214eaef1d0513b312321901f30ab286fb"
   }
 }
