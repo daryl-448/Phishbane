@@ -67,6 +67,39 @@ export function words(text) {
   return text.toLowerCase().match(WORD) || [];
 }
 
+/** sklearn's _word_ngrams(words(text), ngram_range=(lo, hi)). */
+export function wordNgrams(text, lo = 1, hi = 2) {
+  const toks = words(text);
+  if (hi === 1) return lo === 1 ? toks : [];
+  const out = lo === 1 ? toks.slice() : [];
+  const startN = lo === 1 ? 2 : lo;
+  for (let n = startN; n <= Math.min(hi, toks.length); n++) {
+    for (let i = 0; i + n <= toks.length; i++) out.push(toks.slice(i, i + n).join(' '));
+  }
+  return out;
+}
+
+/** sklearn's _char_wb_ngrams(text.lower(), ngram_range=(lo, hi)): code-point char n-grams inside word boundaries. */
+export function charWbNgrams(text, lo = 2, hi = 5) {
+  const norm = text.toLowerCase().replace(WHITE_SPACES, ' ');
+  const parts = norm.split(new RegExp(`[${PY_WS}]+`)).filter(Boolean);
+  const out = [];
+  for (const part of parts) {
+    const cps = [' ', ...Array.from(part), ' '];
+    const wLen = cps.length;
+    for (let n = lo; n <= hi; n++) {
+      let offset = 0;
+      out.push(cps.slice(offset, offset + n).join(''));
+      while (offset + n < wLen) {
+        offset++;
+        out.push(cps.slice(offset, offset + n).join(''));
+      }
+      if (offset === 0) break;
+    }
+  }
+  return out;
+}
+
 /** token_pattern \S+ without lowercasing, the stage-1 domain blocks. */
 export function spaceTokens(text) {
   return text.match(new RegExp(`[^${PY_WS}]+`, 'gu')) || [];

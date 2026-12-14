@@ -4,9 +4,13 @@
 
 export class Trees {
   constructor(spec) {
+    this.spec = spec;
     this.columns = spec.columns;
     this.baseline = spec.baseline;
-    this.trees = spec.trees;
+    this.trees = spec.trees.map((t) => ({
+      ...t,
+      threshold: t.threshold.map((v) => (v === 'Infinity' ? Infinity : v === '-Infinity' ? -Infinity : v)),
+    }));
     this.thresholds = spec.thresholds;
   }
 

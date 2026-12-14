@@ -1,24 +1,29 @@
-// The offscreen document: it holds the models and scores one decision point per message. It runs here, not in the
-// service worker, because DOMParser exists only in a document, and a document stays loaded while the worker sleeps.
+// The offscreen document: holds the U9 two-tier models and scores one decision point per message.
+// Tier 1 runs on CPU in <2 ms on 100% of pages. Tier 2 (@litert-lm/core EmbeddingEngine on WebGPU) is created
+// lazily only when a page crosses Tier 1's 5% gate threshold, so normal browsing pays 0 ms and 0 GPU VRAM.
 
 import { Scorer } from './scorer.js';
 
-/** The brand verifier, on a hardware WebGPU adapter only: the model's external weights need WebGPU, and the bundle
- * rejects software adapters. Its usage logger's request is blocked by the manifest's connect-src 'self'. */
-async function verifier() {
+async function hasHardwareWebGpu() {
   try {
     const adapter = await navigator.gpu?.requestAdapter();
-    if (!adapter || adapter.info?.isFallbackAdapter) return null;
-    const { Verifier } = await import('./verifier.js');
-    return await Verifier.create({ wasmBase: '../node_modules/@mediapipe/tasks-decision/wasm',
-      model: '../model/verifier.litertlm' });
+    return Boolean(adapter && !adapter.info?.isFallbackAdapter);
   } catch (err) {
-    console.warn('anti-phish: no brand verifier', err);
-    return null;
+    console.warn('anti-phish: WebGPU check failed', err);
+    return false;
   }
 }
 
-const ready = verifier().then((v) => Scorer.load('../model', v));
+async function createEmbedder() {
+  const { Embedder } = await import('./embedder.js');
+  return await Embedder.create({
+    wasmBase: '../node_modules/@litert-lm/core/wasm/',
+    model: '../model/embedder.litertlm',
+    backend: 'GPU',
+  });
+}
+
+const ready = hasHardwareWebGpu().then((gpu) => Scorer.load('../model', gpu ? createEmbedder : null));
 
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (msg.target !== 'offscreen' || msg.kind !== 'score') return false;

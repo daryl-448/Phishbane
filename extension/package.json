@@ -1,8 +1,8 @@
 {
   "name": "anti-phish-extension",
   "private": true,
-  "description": "U6's MV3 extension (docs/PLAN.md, U6). The only dependency is MediaPipe's Decision Maker for the brand verifier.",
+  "description": "U9's MV3 extension (docs/PLAN.md, U9). The only dependency is LiteRT-LM Core for the 5%-gated EmbeddingGemma Tier 2 embedder.",
   "dependencies": {
-    "@mediapipe/tasks-decision": "1.3.0"
+    "@litert-lm/core": "0.20.1"
   }
 }
