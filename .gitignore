@@ -23,6 +23,7 @@ capture/VERSION
 extension/model/*
 !extension/model/manifest.json
 extension/node_modules/
+extension/vendor/
 extension/content/instrument.js
 !runs/u6/refit/
 runs/u6/refit/*
@@ -49,3 +50,13 @@ runs/c6/static/heldout/*
 runs/u6/counts/*
 !runs/u6/counts/select.json
 !runs/u6/counts/report-*
+!runs/u9/
+runs/u9/*
+!runs/u9/refit/
+runs/u9/refit/*
+!runs/u9/refit/select.json
+!runs/u9/refit/report-*
+!runs/u9/verify/
+runs/u9/verify/*
+!runs/u9/verify/select.json
+!runs/u9/verify/report-*
